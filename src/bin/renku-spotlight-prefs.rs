@@ -415,7 +415,7 @@ fn main() {
     let theme = HaikuTheme::from_system();
 
     Application::with_platform(platform).run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(720.0), px(520.0)), cx);
+        let bounds = Bounds::centered(None, size(px(720.0), px(494.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

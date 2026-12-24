@@ -984,13 +984,13 @@ impl Render for SpotlightView {
                             ),
                     )
                     .child(main_body)
-                    // Bottom Status Bar
+                    // Bottom Status Bar (uniform vertical alignment across keycaps, labels, count & grip)
                     .child(
                         div()
                             .w_full()
-                            .h(px(sub_fs + 18.0))
+                            .h(px(sub_fs + 20.0))
                             .pl(px(12.0))
-                            .pr(px(4.0))
+                            .pr(px(6.0))
                             .bg(rgb(panel_bg))
                             .border_t_1()
                             .border_color(rgb(border_col))
@@ -1003,16 +1003,17 @@ impl Render for SpotlightView {
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(12.0))
+                                    .gap(px(14.0))
                                     .child(
                                         div()
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .gap(px(5.0))
+                                            .gap(px(6.0))
                                             .child(self.keycap("Enter"))
                                             .child(
                                                 div()
+                                                    .pb(px(3.0))
                                                     .text_size(px(sub_fs))
                                                     .text_color(rgb(self.theme.panel_text))
                                                     .child(self.catalog.tr("Open").to_string()),
@@ -1023,10 +1024,11 @@ impl Render for SpotlightView {
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .gap(px(5.0))
+                                            .gap(px(6.0))
                                             .child(self.keycap("Alt+Enter"))
                                             .child(
                                                 div()
+                                                    .pb(px(3.0))
                                                     .text_size(px(sub_fs))
                                                     .text_color(rgb(self.theme.panel_text))
                                                     .child(
@@ -1041,7 +1043,7 @@ impl Render for SpotlightView {
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .gap(px(5.0))
+                                            .gap(px(6.0))
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|_this, _ev, _win, cx| {
@@ -1051,6 +1053,7 @@ impl Render for SpotlightView {
                                             .child(self.keycap("Esc"))
                                             .child(
                                                 div()
+                                                    .pb(px(3.0))
                                                     .text_size(px(sub_fs))
                                                     .text_color(rgb(self.theme.panel_text))
                                                     .child(self.catalog.tr("Close").to_string()),
@@ -1065,6 +1068,7 @@ impl Render for SpotlightView {
                                     .gap(px(10.0))
                                     .child(
                                         div()
+                                            .pb(px(3.0))
                                             .text_size(px(sub_fs))
                                             .text_color(rgb(HaikuTheme::shade(
                                                 self.theme.panel_text,
