@@ -5,6 +5,7 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "haiku" {
         println!("cargo:rerun-if-changed=cpp/shortcut_installer.cpp");
+        println!("cargo:rerun-if-changed=cpp/haiku_bridge.cpp");
         let sysroot = std::env::var("HAIKU_SYSROOT").unwrap_or_else(|_| {
             "/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/cross-tools-x86_64/sysroot"
                 .to_string()
@@ -14,6 +15,7 @@ fn main() {
         cc::Build::new()
             .cpp(true)
             .file("cpp/shortcut_installer.cpp")
+            .file("cpp/haiku_bridge.cpp")
             .include(&inc)
             .include(&inc_os)
             .include(format!("{}/app", inc_os))
@@ -22,7 +24,7 @@ fn main() {
             .include(format!("{}/support", inc_os))
             .flag("-std=c++17")
             .flag("-fno-exceptions")
-            .compile("renku_shortcut_installer");
+            .compile("renku_haiku_bridge");
         println!("cargo:rustc-link-lib=be");
     }
 }

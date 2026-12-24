@@ -5,14 +5,17 @@
 
 mod calc;
 mod fuzzy;
+mod haiku_theme;
 mod i18n;
 mod instance;
+mod plugins;
 mod preview;
 mod providers;
 mod settings;
 mod shortcut;
 mod ui;
 
+use crate::haiku_theme::HaikuTheme;
 use crate::i18n::{APP_SIGNATURE, Catalog};
 use crate::instance::{DEFAULT_PID_PATH, ToggleOutcome, toggle_or_acquire};
 use crate::providers::SearchEngine;
@@ -113,6 +116,7 @@ fn main() {
         None => Catalog::from_environment(),
     };
     let settings = SpotlightSettings::load_default();
+    let theme = HaikuTheme::from_system();
     let engine = SearchEngine::default_renku();
 
     Application::with_platform(platform).run(move |cx| {
@@ -126,7 +130,15 @@ fn main() {
             },
             move |_window, cx| {
                 cx.new(|cx| {
-                    SpotlightView::new(engine, catalog, settings, initial_query, open_settings, cx)
+                    SpotlightView::new(
+                        engine,
+                        catalog,
+                        settings,
+                        theme,
+                        initial_query,
+                        open_settings,
+                        cx,
+                    )
                 })
             },
         )

@@ -115,3 +115,44 @@ GitHub Actions (`.github/workflows/ci.yml`) automatically runs on every push and
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+## Capability Plugin SDK (Runtime Add-Ons)
+
+RenkuSpotLight automatically discovers and loads executable capability plugins at runtime from:
+- `/boot/home/config/non-packaged/add-ons/RenkuSpotLight/`
+- `/boot/home/config/add-ons/RenkuSpotLight/`
+- `/boot/system/add-ons/RenkuSpotLight/`
+
+### Writing a Plugin in Rust (`sdk/renku-spotlight-sdk`)
+Add `renku-spotlight-sdk` (zero external dependencies) to your crate:
+
+```rust
+use renku_spotlight_sdk::{CapabilityItem, CapabilityPlugin, run_plugin};
+
+struct HelloPlugin;
+
+impl CapabilityPlugin for HelloPlugin {
+    fn search(&self, query: &str) -> Vec<CapabilityItem> {
+        if query.eq_ignore_ascii_case("hello") {
+            vec![CapabilityItem::copy("Hello RenkuOS!", "Custom capability", "Hello RenkuOS!")]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn main() {
+    run_plugin(HelloPlugin);
+}
+```
+
+### Writing a Script Plugin (Shell / Python / Any Language)
+Any executable accepting `--query <text>` and printing newline-delimited JSON objects works out of the box (see [`sdk/examples/clock_uptime_plugin.sh`](sdk/examples/clock_uptime_plugin.sh)):
+
+```bash
+mkdir -p /boot/home/config/non-packaged/add-ons/RenkuSpotLight
+cp sdk/examples/clock_uptime_plugin.sh /boot/home/config/non-packaged/add-ons/RenkuSpotLight/
+chmod +x /boot/home/config/non-packaged/add-ons/RenkuSpotLight/clock_uptime_plugin.sh
+```

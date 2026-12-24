@@ -6,6 +6,7 @@
 
 use crate::calc;
 use crate::fuzzy::fuzzy_score;
+use crate::plugins::PluginProvider;
 use crate::preview::load_file_preview;
 use crate::settings::SpotlightSettings;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ pub enum ResultCategory {
     Calculator,
     Applications,
     Files,
+    Plugins,
     Actions,
 }
 
@@ -25,6 +27,7 @@ impl ResultCategory {
             ResultCategory::Calculator => "CALCULATOR",
             ResultCategory::Applications => "APPLICATIONS",
             ResultCategory::Files => "FILES",
+            ResultCategory::Plugins => "PLUGINS",
             ResultCategory::Actions => "ACTIONS",
         }
     }
@@ -298,6 +301,7 @@ impl SearchEngine {
             Box::new(CalculatorProvider),
             Box::new(ApplicationProvider::scan_system_dirs()),
             Box::new(BfsQueryProvider::new(20)),
+            Box::new(PluginProvider::default_renku()),
             Box::new(ActionProvider),
         ])
     }
