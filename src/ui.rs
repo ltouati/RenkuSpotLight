@@ -502,12 +502,14 @@ impl SpotlightView {
                                 .gap(px(3.0))
                                 .child(
                                     div()
+                                        .whitespace_nowrap()
                                         .text_size(px(body_fs))
                                         .text_color(rgb(title_fg))
                                         .child(title),
                                 )
                                 .child(
                                     div()
+                                        .whitespace_nowrap()
                                         .pb(px(3.0))
                                         .text_size(px(sub_fs))
                                         .text_color(rgb(sub_fg))
