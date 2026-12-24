@@ -99,7 +99,11 @@ impl Render for SpotlightPrefsView {
 
         let body_fs = self.theme.plain_font_size;
         let sub_fs = (body_fs - 2.0).max(10.0);
-        let btn_h = body_fs + 14.0;
+        // BeOS/Haiku HIG: B_USE_WINDOW_SPACING (~0.85 * font_size, min 12px) & generous button padding
+        let win_pad = (body_fs * 1.1).clamp(14.0, 22.0);
+        let item_gap = (body_fs * 0.85).clamp(10.0, 16.0);
+        let btn_h = body_fs + 18.0;
+        let small_btn_h = sub_fs + 14.0;
         let border_col = self.theme.control_border;
 
         let mut list = div()
@@ -113,29 +117,31 @@ impl Render for SpotlightPrefsView {
             .flex_col()
             .overflow_hidden();
 
-        for (idx, dir) in self.settings.excluded_dirs.iter().enumerate().take(8) {
+        for (idx, dir) in self.settings.excluded_dirs.iter().enumerate().take(7) {
             list = list.child(
                 div()
                     .w_full()
-                    .h(px(body_fs + 16.0))
-                    .px(px(12.0))
+                    .h(px(body_fs + 22.0))
+                    .px(px(14.0))
                     .border_b_1()
                     .border_color(rgb(HaikuTheme::shade(self.theme.doc_bg, -16)))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.0))
                     .child(
                         div()
+                            .pb(px(3.0))
                             .text_size(px(body_fs))
                             .text_color(rgb(self.theme.doc_text))
                             .child(dir.clone()),
                     )
                     .child(
                         div()
-                            .h(px(sub_fs + 10.0))
-                            .px(px(10.0))
-                            .pb(px(3.0))
+                            .h(px(small_btn_h))
+                            .px(px(14.0))
+                            .pb(px(4.0))
                             .bg(rgb(self.theme.control_bg))
                             .border_1()
                             .border_color(rgb(border_col))
@@ -176,16 +182,16 @@ impl Render for SpotlightPrefsView {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .bg(rgb(self.theme.panel_bg))
-            .p(px(16.0))
+            .p(px(win_pad))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(item_gap))
             // Section 1: Excluded Directories
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(px(4.0))
                     .child(
                         div()
                             .text_size(px(body_fs + 2.0))
@@ -210,12 +216,13 @@ impl Render for SpotlightPrefsView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .child(
                         div()
                             .flex_1()
                             .h(px(btn_h))
-                            .px(px(10.0))
+                            .px(px(12.0))
+                            .pb(px(4.0))
                             .bg(rgb(self.theme.doc_bg))
                             .border_1()
                             .border_color(rgb(border_col))
@@ -232,8 +239,8 @@ impl Render for SpotlightPrefsView {
                     .child(
                         div()
                             .h(px(btn_h))
-                            .px(px(14.0))
-                            .pb(px(3.0))
+                            .px(px(18.0))
+                            .pb(px(5.0))
                             .bg(rgb(self.theme.control_highlight))
                             .border_1()
                             .border_color(rgb(HaikuTheme::shade(
@@ -264,22 +271,23 @@ impl Render for SpotlightPrefsView {
             .child(
                 div()
                     .w_full()
+                    .pt(px(2.0))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
                             .child(
                                 div()
                                     .h(px(btn_h))
-                                    .px(px(12.0))
-                                    .pb(px(3.0))
+                                    .px(px(16.0))
+                                    .pb(px(5.0))
                                     .bg(rgb(self.theme.control_bg))
                                     .border_1()
                                     .border_color(rgb(border_col))
@@ -302,8 +310,8 @@ impl Render for SpotlightPrefsView {
                             .child(
                                 div()
                                     .h(px(btn_h))
-                                    .px(px(12.0))
-                                    .pb(px(3.0))
+                                    .px(px(16.0))
+                                    .pb(px(5.0))
                                     .bg(rgb(self.theme.control_bg))
                                     .border_1()
                                     .border_color(rgb(border_col))
@@ -331,8 +339,8 @@ impl Render for SpotlightPrefsView {
                     .child(
                         div()
                             .h(px(btn_h))
-                            .px(px(12.0))
-                            .pb(px(3.0))
+                            .px(px(16.0))
+                            .pb(px(5.0))
                             .bg(rgb(self.theme.control_bg))
                             .border_1()
                             .border_color(rgb(border_col))
@@ -407,7 +415,7 @@ fn main() {
     let theme = HaikuTheme::from_system();
 
     Application::with_platform(platform).run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(680.0), px(480.0)), cx);
+        let bounds = Bounds::centered(None, size(px(720.0), px(520.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

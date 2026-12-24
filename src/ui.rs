@@ -680,12 +680,12 @@ impl SpotlightView {
                     ),
             );
 
-        let btn_h = body_fs + 16.0;
-        let mut actions_row = div().flex().flex_row().items_center().gap(px(8.0)).child(
+        let btn_h = body_fs + 18.0;
+        let mut actions_row = div().flex().flex_row().items_center().gap(px(10.0)).child(
             div()
                 .h(px(btn_h))
-                .px(px(16.0))
-                .pb(px(4.0))
+                .px(px(18.0))
+                .pb(px(5.0))
                 .bg(rgb(self.theme.control_highlight))
                 .border_1()
                 .border_color(rgb(HaikuTheme::shade(self.theme.control_highlight, -24)))
@@ -709,8 +709,8 @@ impl SpotlightView {
             actions_row = actions_row.child(
                 div()
                     .h(px(btn_h))
-                    .px(px(14.0))
-                    .pb(px(4.0))
+                    .px(px(16.0))
+                    .pb(px(5.0))
                     .bg(rgb(self.theme.control_bg))
                     .border_1()
                     .border_color(rgb(self.theme.control_border))
