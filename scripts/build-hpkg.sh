@@ -49,6 +49,26 @@ cp "$BINARY" "$STAGE_DIR/apps/RenkuSpotLight"
 chmod 0755 "$STAGE_DIR/apps/RenkuSpotLight"
 cp "$PREFS_BINARY" "$STAGE_DIR/preferences/Spotlight"
 chmod 0755 "$STAGE_DIR/preferences/Spotlight"
+
+# Attach native Haiku HVIF vector icons + app signatures (ELF resources + BFS attributes via resattr)
+RC_TOOL="${RC_TOOL:-/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/rc/rc}"
+XRES_TOOL="${XRES_TOOL:-/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/xres}"
+RESATTR_TOOL="${RESATTR_TOOL:-/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/resattr/resattr}"
+if [[ -x "$RC_TOOL" && -x "$XRES_TOOL" && -f "$ROOT_DIR/packaging/RenkuSpotLight.rdef" ]]; then
+  "$RC_TOOL" -o "$STAGE_DIR/app.rsrc" "$ROOT_DIR/packaging/RenkuSpotLight.rdef"
+  "$XRES_TOOL" -o "$STAGE_DIR/apps/RenkuSpotLight" "$STAGE_DIR/app.rsrc"
+  if [[ -x "$RESATTR_TOOL" ]]; then
+    "$RESATTR_TOOL" -O -o "$STAGE_DIR/apps/RenkuSpotLight" "$STAGE_DIR/app.rsrc"
+  fi
+  "$RC_TOOL" -o "$STAGE_DIR/prefs.rsrc" "$ROOT_DIR/packaging/SpotlightPrefs.rdef"
+  "$XRES_TOOL" -o "$STAGE_DIR/preferences/Spotlight" "$STAGE_DIR/prefs.rsrc"
+  if [[ -x "$RESATTR_TOOL" ]]; then
+    "$RESATTR_TOOL" -O -o "$STAGE_DIR/preferences/Spotlight" "$STAGE_DIR/prefs.rsrc"
+  fi
+  rm -f "$STAGE_DIR/app.rsrc" "$STAGE_DIR/prefs.rsrc"
+  echo "[OK] Embedded HVIF icons + BFS attributes into RenkuSpotLight and Spotlight Preferences"
+fi
+
 ln -sf "../apps/RenkuSpotLight" "$STAGE_DIR/bin/renku-spotlight"
 ln -sf "../../../../apps/RenkuSpotLight" "$STAGE_DIR/data/deskbar/menu/Applications/RenkuSpotLight"
 ln -sf "../../../../preferences/Spotlight" "$STAGE_DIR/data/deskbar/menu/Preferences/Spotlight"
