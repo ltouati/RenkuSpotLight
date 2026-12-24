@@ -17,6 +17,7 @@ use renku_spotlight::i18n::Catalog;
 use renku_spotlight::providers::{ResultAction, ResultCategory, SearchEngine, SearchResult};
 use renku_spotlight::settings::SpotlightSettings;
 use std::process::Command;
+use std::time::Instant;
 
 pub struct SpotlightView {
     engine: SearchEngine,
@@ -29,6 +30,7 @@ pub struct SpotlightView {
     selected_index: usize,
     scroll_offset: usize,
     last_visible_rows: usize,
+    last_edit: Instant,
     focus_handle: FocusHandle,
     status_feedback: Option<String>,
 }
@@ -55,6 +57,7 @@ impl SpotlightView {
             selected_index: 0,
             scroll_offset: 0,
             last_visible_rows: 7,
+            last_edit: Instant::now(),
             focus_handle,
             status_feedback: None,
         }
@@ -65,17 +68,11 @@ impl SpotlightView {
     }
 
     fn refresh_results(&mut self) {
+        self.last_edit = Instant::now();
         self.results = self.engine.search_filtered(&self.query, 15, &self.settings);
         self.selected_index = 0;
         self.scroll_offset = 0;
         self.status_feedback = None;
-    }
-
-    fn launch_preferences(cx: &mut Context<Self>) {
-        let _ = Command::new("/bin/open")
-            .arg("/boot/system/preferences/Spotlight")
-            .spawn();
-        cx.quit();
     }
 
     fn clamp_scroll(&mut self, visible_rows: usize) {
@@ -787,11 +784,11 @@ impl Render for SpotlightView {
         self.clamp_scroll(visible_rows);
 
         let is_empty = self.query.is_empty();
+        let caret_visible = (self.last_edit.elapsed().as_millis() / 500) % 2 == 0;
         let placeholder = self
             .catalog
             .tr("Search apps, files, or calculate...")
             .to_string();
-        let shortcut_badge = self.catalog.tr("Alt+Space").to_string();
         let panel_bg = self.theme.panel_bg;
         let border_col = self.theme.control_border;
         let outer_border = HaikuTheme::shade(panel_bg, -60);
@@ -877,12 +874,15 @@ impl Render for SpotlightView {
                                             .child(
                                                 div()
                                                     .w(px(1.5))
-                                                    .h(px(input_fs + 4.0))
-                                                    .bg(rgb(self.theme.control_highlight))
+                                                    .h(px(input_fs + 2.0))
+                                                    .when(caret_visible, |c| {
+                                                        c.bg(rgb(self.theme.doc_text))
+                                                    })
                                                     .mr(px(4.0)),
                                             )
                                             .child(
                                                 div()
+                                                    .pb(px(3.0))
                                                     .text_size(px(input_fs - 1.0))
                                                     .text_color(rgb(HaikuTheme::shade(
                                                         self.theme.doc_text,
@@ -898,6 +898,7 @@ impl Render for SpotlightView {
                                             .items_center()
                                             .child(
                                                 div()
+                                                    .pb(px(3.0))
                                                     .text_size(px(input_fs))
                                                     .text_color(rgb(self.theme.doc_text))
                                                     .child(self.query.clone()),
@@ -905,82 +906,39 @@ impl Render for SpotlightView {
                                             .child(
                                                 div()
                                                     .w(px(1.5))
-                                                    .h(px(input_fs + 4.0))
-                                                    .bg(rgb(self.theme.doc_text))
+                                                    .h(px(input_fs + 2.0))
+                                                    .when(caret_visible, |c| {
+                                                        c.bg(rgb(self.theme.doc_text))
+                                                    })
                                                     .ml(px(2.0)),
                                             )
                                     })
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .when(!is_empty, |row| {
-                                                row.child(
-                                                    div()
-                                                        .h(px(sub_fs + 12.0))
-                                                        .px(px(9.0))
-                                                        .pb(px(3.0))
-                                                        .bg(rgb(self.theme.control_bg))
-                                                        .border_1()
-                                                        .border_color(rgb(border_col))
-                                                        .rounded(px(2.0))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .text_size(px(sub_fs))
-                                                        .text_color(rgb(self.theme.control_text))
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            cx.listener(|this, _ev, _win, cx| {
-                                                                this.query.clear();
-                                                                this.refresh_results();
-                                                                cx.notify();
-                                                            }),
-                                                        )
-                                                        .child(self.catalog.tr("Clear").to_string()),
+                                    .when(!is_empty, |bar| {
+                                        bar.child(
+                                            div()
+                                                .h(px(sub_fs + 12.0))
+                                                .px(px(10.0))
+                                                .pb(px(3.0))
+                                                .bg(rgb(self.theme.control_bg))
+                                                .border_1()
+                                                .border_color(rgb(border_col))
+                                                .rounded(px(2.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(sub_fs))
+                                                .text_color(rgb(self.theme.control_text))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|this, _ev, _win, cx| {
+                                                        this.query.clear();
+                                                        this.refresh_results();
+                                                        cx.notify();
+                                                    }),
                                                 )
-                                            })
-                                            .child(
-                                                div()
-                                                    .h(px(sub_fs + 12.0))
-                                                    .px(px(9.0))
-                                                    .pb(px(3.0))
-                                                    .bg(rgb(self.theme.control_bg))
-                                                    .border_1()
-                                                    .border_color(rgb(border_col))
-                                                    .rounded(px(2.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .text_size(px(sub_fs))
-                                                    .text_color(rgb(self.theme.control_text))
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(|_this, _ev, _win, cx| {
-                                                            Self::launch_preferences(cx);
-                                                        }),
-                                                    )
-                                                    .child(self.catalog.tr("Settings").to_string()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .h(px(sub_fs + 12.0))
-                                                    .px(px(9.0))
-                                                    .pb(px(3.0))
-                                                    .bg(rgb(self.theme.control_bg))
-                                                    .border_1()
-                                                    .border_color(rgb(border_col))
-                                                    .rounded(px(2.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .text_size(px(sub_fs))
-                                                    .text_color(rgb(self.theme.control_text))
-                                                    .child(shortcut_badge),
-                                            ),
-                                    ),
+                                                .child(self.catalog.tr("Clear").to_string()),
+                                        )
+                                    }),
                             ),
                     )
                     .child(main_body)

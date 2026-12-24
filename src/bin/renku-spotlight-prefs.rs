@@ -11,7 +11,7 @@
 use gpui::{
     AppContext, Application, Bounds, Context, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, px, rgb, size,
+    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, rgb, size,
 };
 use gpui_renku::RenkuPlatform;
 use renku_spotlight::haiku_theme::HaikuTheme;
@@ -20,6 +20,7 @@ use renku_spotlight::plugins::{DEFAULT_PLUGIN_DIRS, PluginProvider};
 use renku_spotlight::settings::SpotlightSettings;
 use renku_spotlight::shortcut;
 use std::process::Command;
+use std::time::Instant;
 
 const PREFS_SIGNATURE: &str = "application/x-vnd.RenkuOS-SpotlightPrefs";
 
@@ -29,6 +30,7 @@ struct SpotlightPrefsView {
     settings: SpotlightSettings,
     plugin_count: usize,
     new_dir_input: String,
+    last_edit: Instant,
     status_feedback: Option<String>,
     focus_handle: FocusHandle,
 }
@@ -43,6 +45,7 @@ impl SpotlightPrefsView {
             settings,
             plugin_count,
             new_dir_input: String::new(),
+            last_edit: Instant::now(),
             status_feedback: None,
             focus_handle: cx.focus_handle(),
         }
@@ -64,11 +67,13 @@ impl SpotlightPrefsView {
             "escape" => cx.quit(),
             "backspace" => {
                 self.new_dir_input.pop();
+                self.last_edit = Instant::now();
                 cx.notify();
             }
             "enter" => {
                 if self.settings.add_excluded_dir(&self.new_dir_input) {
                     self.new_dir_input.clear();
+                    self.last_edit = Instant::now();
                     self.save();
                 }
                 cx.notify();
@@ -77,6 +82,7 @@ impl SpotlightPrefsView {
                 if let Some(ch) = &event.keystroke.key_char {
                     if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
                         self.new_dir_input.push_str(ch);
+                        self.last_edit = Instant::now();
                         cx.notify();
                     }
                 }
@@ -164,18 +170,12 @@ impl Render for SpotlightPrefsView {
             );
         }
 
-        let input_display = if self.new_dir_input.is_empty() {
-            self.catalog
-                .tr("Type a directory path to exclude (e.g. /boot/home/tmp)...")
-                .to_string()
-        } else {
-            format!("{}|", self.new_dir_input)
-        };
-        let input_color = if self.new_dir_input.is_empty() {
-            HaikuTheme::shade(self.theme.doc_text, 110)
-        } else {
-            self.theme.doc_text
-        };
+        let caret_visible = (self.last_edit.elapsed().as_millis() / 500) % 2 == 0;
+        let input_empty = self.new_dir_input.is_empty();
+        let placeholder = self
+            .catalog
+            .tr("Type a directory path to exclude (e.g. /boot/home/tmp)...")
+            .to_string();
 
         let mut root = div()
             .track_focus(&self.focus_handle)
@@ -222,19 +222,57 @@ impl Render for SpotlightPrefsView {
                             .flex_1()
                             .h(px(btn_h))
                             .px(px(12.0))
-                            .pb(px(4.0))
                             .bg(rgb(self.theme.doc_bg))
                             .border_1()
                             .border_color(rgb(border_col))
                             .rounded(px(2.0))
                             .flex()
+                            .flex_row()
                             .items_center()
-                            .child(
+                            .child(if input_empty {
                                 div()
-                                    .text_size(px(body_fs))
-                                    .text_color(rgb(input_color))
-                                    .child(input_display),
-                            ),
+                                    .flex_1()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .w(px(1.5))
+                                            .h(px(body_fs + 2.0))
+                                            .when(caret_visible, |c| c.bg(rgb(self.theme.doc_text)))
+                                            .mr(px(4.0)),
+                                    )
+                                    .child(
+                                        div()
+                                            .pb(px(4.0))
+                                            .text_size(px(body_fs))
+                                            .text_color(rgb(HaikuTheme::shade(
+                                                self.theme.doc_text,
+                                                110,
+                                            )))
+                                            .child(placeholder),
+                                    )
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .pb(px(4.0))
+                                            .text_size(px(body_fs))
+                                            .text_color(rgb(self.theme.doc_text))
+                                            .child(self.new_dir_input.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(1.5))
+                                            .h(px(body_fs + 2.0))
+                                            .when(caret_visible, |c| c.bg(rgb(self.theme.doc_text)))
+                                            .ml(px(2.0)),
+                                    )
+                            }),
                     )
                     .child(
                         div()
