@@ -16,8 +16,8 @@ A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in R
   - **Files (Live Search):** Queries mounted BFS volumes via `/bin/query` with bounded 8 KiB file previews and unescaped display paths.
   - **Inline Calculator & Unit Converter:** Pure-Rust recursive-descent arithmetic (`+ - * / ( )`) and unit conversions (`MiB`, `GiB`, `KiB`, `bytes`, `km`/`mi`, `C`/`F`) with comma formatting.
   - **System Actions:** Light/Dark Mode toggle, System Settings, Lock Screen, Sleep, and Restart.
-- **Built-In Settings Panel (Excluded Directories):**
-  - Click **Settings** in the top bar (or launch with `--settings`) to add, remove, or reset directories excluded from live search.
+- **Dedicated Preferences App (`/boot/system/preferences/Spotlight`):**
+  - Open **Deskbar → Preferences → Spotlight** (or click **Settings** in the launcher top bar) to add, remove, or reset excluded directories, open the Plugins folder, or register the `Alt+Space` global shortcut.
   - Persists to `/boot/home/config/settings/RenkuSpotLight/settings.conf` with sensible RenkuOS defaults:
     - `/boot/home/config/settings`
     - `/boot/home/config/cache`
@@ -43,6 +43,7 @@ cp renku_spotlight-0.1.0-1-x86_64.hpkg /boot/system/packages/
 
 This installs:
 - `/boot/system/apps/RenkuSpotLight` (and `/boot/system/bin/renku-spotlight`)
+- `/boot/system/preferences/Spotlight` (Deskbar → **Preferences → Spotlight**)
 - Deskbar Applications menu entry (`RenkuSpotLight`)
 - Localization catalogs under `/boot/system/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight/`
 

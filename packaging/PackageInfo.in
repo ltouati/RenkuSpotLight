@@ -14,6 +14,7 @@ copyrights {
 provides {
 	renku_spotlight = @VERSION@
 	app:RenkuSpotLight = @VERSION@
+	app:Spotlight = @VERSION@
 	cmd:renku_spotlight = @VERSION@
 }
 requires {

@@ -3,26 +3,17 @@
 
 //! RenkuOS Spotlight — Unified GPUI (`gpui.rs`) Launcher & Live Search.
 
-mod calc;
-mod fuzzy;
-mod haiku_theme;
-mod i18n;
-mod instance;
-mod plugins;
-mod preview;
-mod providers;
-mod settings;
-mod shortcut;
 mod ui;
 
-use crate::haiku_theme::HaikuTheme;
-use crate::i18n::{APP_SIGNATURE, Catalog};
-use crate::instance::{DEFAULT_PID_PATH, ToggleOutcome, toggle_or_acquire};
-use crate::providers::SearchEngine;
-use crate::settings::SpotlightSettings;
 use crate::ui::SpotlightView;
 use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
 use gpui_renku::RenkuPlatform;
+use renku_spotlight::haiku_theme::HaikuTheme;
+use renku_spotlight::i18n::{APP_SIGNATURE, Catalog};
+use renku_spotlight::instance::{DEFAULT_PID_PATH, ToggleOutcome, toggle_or_acquire};
+use renku_spotlight::providers::SearchEngine;
+use renku_spotlight::settings::SpotlightSettings;
+use renku_spotlight::shortcut;
 use std::path::Path;
 
 fn print_help() {
@@ -30,7 +21,6 @@ fn print_help() {
     println!();
     println!("Usage: renku-spotlight [options]");
     println!("  --install-shortcut       Register global Alt+Space shortcut in shortcuts_settings");
-    println!("  --settings               Open directly to the Excluded Directories settings panel");
     println!("  --query <text>           Pre-fill the search query on startup");
     println!("  --locale <locale>        Override locale (e.g. fr_FR.UTF-8, de_DE.UTF-8)");
     println!("  --no-toggle              Skip single-instance toggle (allow multiple instances)");
@@ -43,7 +33,6 @@ fn main() {
     let mut headless_frames: Option<u32> = None;
     let mut initial_query = String::new();
     let mut locale_override: Option<String> = None;
-    let mut open_settings = false;
     let mut no_toggle = false;
 
     let mut i = 1;
@@ -63,10 +52,6 @@ fn main() {
                     }
                 }
                 return;
-            }
-            "--settings" => {
-                open_settings = true;
-                i += 1;
             }
             "--no-toggle" => {
                 no_toggle = true;
@@ -88,7 +73,6 @@ fn main() {
         }
     }
 
-    // Single-instance toggle: pressing Alt+Space while open dismisses the existing window.
     let _instance_guard = if headless_frames.is_none() && !no_toggle {
         match toggle_or_acquire(Path::new(DEFAULT_PID_PATH), std::process::id()) {
             ToggleOutcome::DismissedExisting(pid) => {
@@ -124,22 +108,11 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                // Borderless RenkuOS Spotlight panel (NO title tab)
                 titlebar: None,
                 ..Default::default()
             },
             move |_window, cx| {
-                cx.new(|cx| {
-                    SpotlightView::new(
-                        engine,
-                        catalog,
-                        settings,
-                        theme,
-                        initial_query,
-                        open_settings,
-                        cx,
-                    )
-                })
+                cx.new(|cx| SpotlightView::new(engine, catalog, settings, theme, initial_query, cx))
             },
         )
         .detach();

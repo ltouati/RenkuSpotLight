@@ -7,16 +7,15 @@
 //! (`be_plain_font`), scrollbar preferences (`get_scroll_bar_info`), and native
 //! HVIF app/file icons (`BNodeInfo::GetTrackerIcon`).
 
-use crate::haiku_theme::{HaikuTheme, IconCache};
-use crate::i18n::Catalog;
-use crate::providers::{ResultAction, ResultCategory, SearchEngine, SearchResult};
-use crate::settings::SpotlightSettings;
-use crate::shortcut;
 use gpui::{
     Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement, Render, ScrollDelta, ScrollEvent, Styled, Window, div, img,
     prelude::FluentBuilder, px, rgb,
 };
+use renku_spotlight::haiku_theme::{HaikuTheme, IconCache};
+use renku_spotlight::i18n::Catalog;
+use renku_spotlight::providers::{ResultAction, ResultCategory, SearchEngine, SearchResult};
+use renku_spotlight::settings::SpotlightSettings;
 use std::process::Command;
 
 pub struct SpotlightView {
@@ -30,8 +29,6 @@ pub struct SpotlightView {
     selected_index: usize,
     scroll_offset: usize,
     last_visible_rows: usize,
-    show_settings: bool,
-    new_dir_input: String,
     focus_handle: FocusHandle,
     status_feedback: Option<String>,
 }
@@ -43,7 +40,6 @@ impl SpotlightView {
         settings: SpotlightSettings,
         theme: HaikuTheme,
         initial_query: String,
-        open_settings: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let results = engine.search_filtered(&initial_query, 15, &settings);
@@ -59,8 +55,6 @@ impl SpotlightView {
             selected_index: 0,
             scroll_offset: 0,
             last_visible_rows: 7,
-            show_settings: open_settings,
-            new_dir_input: String::new(),
             focus_handle,
             status_feedback: None,
         }
@@ -77,9 +71,11 @@ impl SpotlightView {
         self.status_feedback = None;
     }
 
-    fn save_settings_and_refresh(&mut self) {
-        let _ = self.settings.save_default();
-        self.refresh_results();
+    fn launch_preferences(cx: &mut Context<Self>) {
+        let _ = Command::new("/bin/open")
+            .arg("/boot/system/preferences/Spotlight")
+            .spawn();
+        cx.quit();
     }
 
     fn clamp_scroll(&mut self, visible_rows: usize) {
@@ -154,35 +150,6 @@ impl SpotlightView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_settings {
-            match event.keystroke.key.as_str() {
-                "escape" => {
-                    self.show_settings = false;
-                    cx.notify();
-                }
-                "backspace" => {
-                    self.new_dir_input.pop();
-                    cx.notify();
-                }
-                "enter" => {
-                    if self.settings.add_excluded_dir(&self.new_dir_input) {
-                        self.new_dir_input.clear();
-                        self.save_settings_and_refresh();
-                    }
-                    cx.notify();
-                }
-                _ => {
-                    if let Some(ch) = &event.keystroke.key_char {
-                        if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
-                            self.new_dir_input.push_str(ch);
-                            cx.notify();
-                        }
-                    }
-                }
-            }
-            return;
-        }
-
         match event.keystroke.key.as_str() {
             "up" => {
                 self.move_selection(-1);
@@ -798,271 +765,6 @@ impl SpotlightView {
         pane
     }
 
-    fn render_settings_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let body_fs = self.theme.plain_font_size;
-        let sub_fs = (body_fs - 1.5).max(10.0);
-        let border_col = self.theme.control_border;
-
-        let mut list = div()
-            .flex_1()
-            .w_full()
-            .bg(rgb(self.theme.doc_bg))
-            .border_1()
-            .border_color(rgb(border_col))
-            .rounded(px(2.0))
-            .flex()
-            .flex_col()
-            .overflow_hidden();
-
-        for (idx, dir) in self.settings.excluded_dirs.iter().enumerate().take(8) {
-            list = list.child(
-                div()
-                    .w_full()
-                    .h(px(30.0))
-                    .px(px(12.0))
-                    .border_b_1()
-                    .border_color(rgb(HaikuTheme::shade(self.theme.doc_bg, -18)))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(body_fs))
-                            .text_color(rgb(self.theme.doc_text))
-                            .child(dir.clone()),
-                    )
-                    .child(
-                        div()
-                            .h(px(22.0))
-                            .px(px(8.0))
-                            .pb(px(2.0))
-                            .bg(rgb(self.theme.control_bg))
-                            .border_1()
-                            .border_color(rgb(border_col))
-                            .rounded(px(2.0))
-                            .flex()
-                            .items_center()
-                            .text_size(px(sub_fs))
-                            .text_color(rgb(self.theme.control_text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _ev, _win, cx| {
-                                    this.settings.remove_excluded_dir(idx);
-                                    this.save_settings_and_refresh();
-                                    cx.notify();
-                                }),
-                            )
-                            .child(self.catalog.tr("Remove").to_string()),
-                    ),
-            );
-        }
-
-        let input_display = if self.new_dir_input.is_empty() {
-            self.catalog
-                .tr("Type a directory path to exclude (e.g. /boot/home/tmp)...")
-                .to_string()
-        } else {
-            self.new_dir_input.clone()
-        };
-        let input_color = if self.new_dir_input.is_empty() {
-            HaikuTheme::shade(self.theme.doc_text, 110)
-        } else {
-            self.theme.doc_text
-        };
-
-        let mut panel = div()
-            .flex_1()
-            .w_full()
-            .bg(rgb(self.theme.panel_bg))
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .overflow_hidden()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(body_fs + 3.0))
-                                    .text_color(rgb(self.theme.panel_text))
-                                    .child(self.catalog.tr("Excluded Directories").to_string()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(sub_fs))
-                                    .text_color(rgb(HaikuTheme::shade(self.theme.panel_text, 80)))
-                                    .child(
-                                        self.catalog
-                                            .tr("Directories skipped during live search.")
-                                            .to_string(),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .h(px(26.0))
-                            .px(px(12.0))
-                            .pb(px(2.0))
-                            .bg(rgb(self.theme.control_highlight))
-                            .border_1()
-                            .border_color(rgb(HaikuTheme::shade(
-                                self.theme.control_highlight,
-                                -24,
-                            )))
-                            .rounded(px(2.0))
-                            .flex()
-                            .items_center()
-                            .text_size(px(body_fs))
-                            .text_color(rgb(0xffffff))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _ev, _win, cx| {
-                                    this.show_settings = false;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(self.catalog.tr("Done").to_string()),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(30.0))
-                            .px(px(10.0))
-                            .bg(rgb(self.theme.doc_bg))
-                            .border_1()
-                            .border_color(rgb(border_col))
-                            .rounded(px(2.0))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(px(body_fs))
-                                    .text_color(rgb(input_color))
-                                    .child(input_display),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .h(px(30.0))
-                            .px(px(14.0))
-                            .pb(px(2.0))
-                            .bg(rgb(self.theme.control_bg))
-                            .border_1()
-                            .border_color(rgb(border_col))
-                            .rounded(px(2.0))
-                            .flex()
-                            .items_center()
-                            .text_size(px(body_fs))
-                            .text_color(rgb(self.theme.control_text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _ev, _win, cx| {
-                                    if this.settings.add_excluded_dir(&this.new_dir_input) {
-                                        this.new_dir_input.clear();
-                                        this.save_settings_and_refresh();
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child(self.catalog.tr("Add").to_string()),
-                    ),
-            )
-            .child(list)
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .h(px(26.0))
-                            .px(px(12.0))
-                            .pb(px(2.0))
-                            .bg(rgb(self.theme.control_bg))
-                            .border_1()
-                            .border_color(rgb(border_col))
-                            .rounded(px(2.0))
-                            .flex()
-                            .items_center()
-                            .text_size(px(sub_fs))
-                            .text_color(rgb(self.theme.control_text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _ev, _win, cx| {
-                                    this.settings.reset_defaults();
-                                    this.save_settings_and_refresh();
-                                    cx.notify();
-                                }),
-                            )
-                            .child(self.catalog.tr("Reset Defaults").to_string()),
-                    )
-                    .child(
-                        div()
-                            .h(px(26.0))
-                            .px(px(12.0))
-                            .pb(px(2.0))
-                            .bg(rgb(self.theme.control_bg))
-                            .border_1()
-                            .border_color(rgb(border_col))
-                            .rounded(px(2.0))
-                            .flex()
-                            .items_center()
-                            .text_size(px(sub_fs))
-                            .text_color(rgb(self.theme.control_text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _ev, _win, cx| {
-                                    let bin = shortcut::resolve_install_binary_path(None);
-                                    match shortcut::install_global_shortcut(&bin) {
-                                        Ok(msg) => this.status_feedback = Some(msg),
-                                        Err(err) => this.status_feedback = Some(err),
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child(self.catalog.tr("Install Alt+Space Shortcut").to_string()),
-                    ),
-            );
-
-        if let Some(feedback) = &self.status_feedback {
-            panel = panel.child(
-                div()
-                    .bg(rgb(0xeaf3fb))
-                    .border_1()
-                    .border_color(rgb(self.theme.control_highlight))
-                    .rounded(px(2.0))
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .text_size(px(sub_fs))
-                    .text_color(rgb(self.theme.control_highlight))
-                    .child(feedback.clone()),
-            );
-        }
-
-        panel
-    }
 }
 
 impl Focusable for SpotlightView {
@@ -1098,27 +800,17 @@ impl Render for SpotlightView {
         let sub_fs = (body_fs - 1.5).max(10.0);
         let input_fs = body_fs + 5.0;
 
-        let main_body = if self.show_settings {
-            div()
-                .flex_1()
-                .w_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(self.render_settings_panel(cx))
-        } else {
-            let left = self.render_results_list(visible_rows, list_h, cx);
-            let right = self.render_preview_pane(cx);
-            div()
-                .flex_1()
-                .w_full()
-                .flex()
-                .flex_row()
-                .overflow_hidden()
-                .child(left)
-                .child(div().w(px(1.0)).h_full().bg(rgb(border_col)))
-                .child(right)
-        };
+        let left = self.render_results_list(visible_rows, list_h, cx);
+        let right = self.render_preview_pane(cx);
+        let main_body = div()
+            .flex_1()
+            .w_full()
+            .flex()
+            .flex_row()
+            .overflow_hidden()
+            .child(left)
+            .child(div().w(px(1.0)).h_full().bg(rgb(border_col)))
+            .child(right);
 
         div()
             .track_focus(&self.focus_handle)
@@ -1255,36 +947,19 @@ impl Render for SpotlightView {
                                                     .h(px(sub_fs + 12.0))
                                                     .px(px(9.0))
                                                     .pb(px(3.0))
-                                                    .bg(rgb(if self.show_settings {
-                                                        self.theme.control_highlight
-                                                    } else {
-                                                        self.theme.control_bg
-                                                    }))
+                                                    .bg(rgb(self.theme.control_bg))
                                                     .border_1()
-                                                    .border_color(rgb(if self.show_settings {
-                                                        HaikuTheme::shade(
-                                                            self.theme.control_highlight,
-                                                            -24,
-                                                        )
-                                                    } else {
-                                                        border_col
-                                                    }))
+                                                    .border_color(rgb(border_col))
                                                     .rounded(px(2.0))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
                                                     .text_size(px(sub_fs))
-                                                    .text_color(rgb(if self.show_settings {
-                                                        0xffffff
-                                                    } else {
-                                                        self.theme.control_text
-                                                    }))
+                                                    .text_color(rgb(self.theme.control_text))
                                                     .on_mouse_down(
                                                         MouseButton::Left,
-                                                        cx.listener(|this, _ev, _win, cx| {
-                                                            this.show_settings =
-                                                                !this.show_settings;
-                                                            cx.notify();
+                                                        cx.listener(|_this, _ev, _win, cx| {
+                                                            Self::launch_preferences(cx);
                                                         }),
                                                     )
                                                     .child(self.catalog.tr("Settings").to_string()),

@@ -11,6 +11,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${VERSION:-0.1.0}"
 BINARY="${BINARY:-$ROOT_DIR/target/x86_64-unknown-haiku/release/renku-spotlight}"
+PREFS_BINARY="${PREFS_BINARY:-$ROOT_DIR/target/x86_64-unknown-haiku/release/renku-spotlight-prefs}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
 PACKAGE_TOOL="${PACKAGE_TOOL:-}"
 
@@ -26,8 +27,8 @@ if [[ -z "$PACKAGE_TOOL" ]]; then
   fi
 fi
 
-if [[ ! -f "$BINARY" ]]; then
-  echo "Error: binary not found at $BINARY. Build first with:" >&2
+if [[ ! -f "$BINARY" || ! -f "$PREFS_BINARY" ]]; then
+  echo "Error: binaries not found at $BINARY / $PREFS_BINARY. Build first with:" >&2
   echo "  cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku" >&2
   exit 1
 fi
@@ -37,15 +38,20 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 
 mkdir -p "$STAGE_DIR/apps"
 mkdir -p "$STAGE_DIR/bin"
+mkdir -p "$STAGE_DIR/preferences"
 mkdir -p "$STAGE_DIR/data/deskbar/menu/Applications"
+mkdir -p "$STAGE_DIR/data/deskbar/menu/Preferences"
 mkdir -p "$STAGE_DIR/data/licenses"
 mkdir -p "$STAGE_DIR/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight"
 mkdir -p "$OUT_DIR"
 
 cp "$BINARY" "$STAGE_DIR/apps/RenkuSpotLight"
 chmod 0755 "$STAGE_DIR/apps/RenkuSpotLight"
+cp "$PREFS_BINARY" "$STAGE_DIR/preferences/Spotlight"
+chmod 0755 "$STAGE_DIR/preferences/Spotlight"
 ln -sf "../apps/RenkuSpotLight" "$STAGE_DIR/bin/renku-spotlight"
 ln -sf "../../../../apps/RenkuSpotLight" "$STAGE_DIR/data/deskbar/menu/Applications/RenkuSpotLight"
+ln -sf "../../../../preferences/Spotlight" "$STAGE_DIR/data/deskbar/menu/Preferences/Spotlight"
 cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/data/licenses/MIT"
 
 cp "$ROOT_DIR"/data/catalogs/*.catkeys \

@@ -3,7 +3,15 @@ name = "renku-spotlight"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Spotlight-class unified launcher for RenkuOS built on GPUI (gpui.rs) and BFS live queries"
+description = "Spotlight-class unified launcher and Preferences preflet for RenkuOS built on GPUI (gpui.rs)"
+
+[[bin]]
+name = "renku-spotlight"
+path = "src/main.rs"
+
+[[bin]]
+name = "renku-spotlight-prefs"
+path = "src/bin/renku-spotlight-prefs.rs"
 
 [dependencies]
 gpui = { version = "0.3.0", default-features = false }
