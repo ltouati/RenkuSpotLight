@@ -23,7 +23,7 @@ impl ResultCategory {
         match self {
             ResultCategory::Calculator => "CALCULATOR",
             ResultCategory::Applications => "APPLICATIONS",
-            ResultCategory::Files => "FILES & BFS QUERIES",
+            ResultCategory::Files => "FILES",
             ResultCategory::Actions => "ACTIONS",
         }
     }
@@ -104,7 +104,7 @@ impl SearchProvider for ApplicationProvider {
             .map(|(score, (name, path))| {
                 let path_str = path.display().to_string();
                 let kind = if path_str.contains("/preferences") {
-                    "Preflet"
+                    "Settings"
                 } else {
                     "Application"
                 };
@@ -115,11 +115,8 @@ impl SearchProvider for ApplicationProvider {
                     score,
                     path: Some(path.clone()),
                     detail_heading: name.clone(),
-                    detail_lines: vec![
-                        format!("Location: {}", path_str),
-                        "Press Enter to launch or Alt+Enter to reveal in Tracker.".to_string(),
-                    ],
-                    badges: vec![kind.to_string(), "RenkuOS".to_string()],
+                    detail_lines: Vec::new(),
+                    badges: vec![kind.to_string()],
                     action: ResultAction::OpenPath(path.clone()),
                 }
             })
@@ -142,11 +139,8 @@ impl SearchProvider for CalculatorProvider {
                 score: 20_000,
                 path: None,
                 detail_heading: res.formatted.clone(),
-                detail_lines: vec![
-                    format!("Expression: {}", res.expression),
-                    "Press Enter to copy result.".to_string(),
-                ],
-                badges: vec!["Calculator".to_string(), "Instant".to_string()],
+                detail_lines: vec![format!("= {}", res.expression)],
+                badges: vec!["Calculator".to_string()],
                 action: ResultAction::CopyValue(res.formatted),
             }],
             None => Vec::new(),
@@ -218,11 +212,8 @@ impl SearchProvider for ActionProvider {
                 score,
                 path: None,
                 detail_heading: a.title.to_string(),
-                detail_lines: vec![
-                    a.subtitle.to_string(),
-                    "Press Enter to execute this system action.".to_string(),
-                ],
-                badges: vec!["System Action".to_string()],
+                detail_lines: vec![a.subtitle.to_string()],
+                badges: vec!["System".to_string()],
                 action: ResultAction::SystemCommand(a.command),
             })
             .collect()
@@ -269,14 +260,8 @@ impl SearchProvider for BfsQueryProvider {
             };
             let score = fuzzy_score(query, name).unwrap_or(500);
             let (badges, detail_lines) = match load_file_preview(&path) {
-                Some(prev) => (
-                    vec![prev.kind_label, prev.size_label, "BFS Indexed".to_string()],
-                    prev.lines,
-                ),
-                None => (
-                    vec!["BFS File".to_string()],
-                    vec![path.display().to_string()],
-                ),
+                Some(prev) => (vec![prev.kind_label, prev.size_label], prev.lines),
+                None => (vec!["File".to_string()], Vec::new()),
             };
             results.push(SearchResult {
                 title: name.to_string(),
@@ -311,7 +296,7 @@ impl SearchEngine {
         Self::new(vec![
             Box::new(CalculatorProvider),
             Box::new(ApplicationProvider::scan_system_dirs()),
-            Box::new(BfsQueryProvider::new(8)),
+            Box::new(BfsQueryProvider::new(20)),
             Box::new(ActionProvider),
         ])
     }
