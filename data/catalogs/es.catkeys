@@ -26,3 +26,11 @@ Copy	Spotlight		Copiar
 Run	Spotlight		Ejecutar
 Clear	Spotlight		Limpiar
 Copied	Spotlight		Copiado
+Excluded Directories	Spotlight		Directorios excluidos
+Directories skipped during live search.	Spotlight		Directorios omitidos durante la busqueda.
+Type a directory path to exclude (e.g. /boot/home/tmp)...	Spotlight		Escribe una ruta para excluir (ej. /boot/home/tmp)...
+Add	Spotlight		Anadir
+Remove	Spotlight		Eliminar
+Done	Spotlight		Listo
+Reset Defaults	Spotlight		Restablecer
+Install Alt+Space Shortcut	Spotlight		Instalar atajo Alt+Espacio

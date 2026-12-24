@@ -7,6 +7,7 @@
 use crate::calc;
 use crate::fuzzy::fuzzy_score;
 use crate::preview::load_file_preview;
+use crate::settings::SpotlightSettings;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -301,10 +302,22 @@ impl SearchEngine {
         ])
     }
 
-    pub fn search(&self, query: &str, limit_per_provider: usize) -> Vec<SearchResult> {
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        limit_per_provider: usize,
+        settings: &SpotlightSettings,
+    ) -> Vec<SearchResult> {
         let mut all = Vec::new();
         for p in &self.providers {
-            all.extend(p.search(query, limit_per_provider));
+            for item in p.search(query, limit_per_provider) {
+                if let Some(ref path) = item.path {
+                    if settings.is_excluded(path) {
+                        continue;
+                    }
+                }
+                all.push(item);
+            }
         }
         all.sort_by(|a, b| {
             a.category
@@ -313,6 +326,11 @@ impl SearchEngine {
                 .then_with(|| a.title.cmp(&b.title))
         });
         all
+    }
+
+    #[cfg(test)]
+    pub fn search(&self, query: &str, limit_per_provider: usize) -> Vec<SearchResult> {
+        self.search_filtered(query, limit_per_provider, &SpotlightSettings { excluded_dirs: Vec::new() })
     }
 }
 

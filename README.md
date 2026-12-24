@@ -1,38 +1,116 @@
 # RenkuSpotLight
 
-Spotlight-class unified launcher for **RenkuOS**, built in Rust with **GPUI (`gpui.rs`)** via [`ltouati/renku-gpui`](https://github.com/ltouati/renku-gpui) and Blade/Vulkan over Reverse Venus.
+A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in Rust with **GPUI (`gpui.rs`)** via [`ltouati/renku-gpui`](https://github.com/ltouati/renku-gpui) and Blade/Vulkan.
+
+---
 
 ## Features
 
-- **Borderless RenkuOS-Authentic UI (`780×480`):** Beveled `#D8D8D8`/`#E6E6E6` panel (no title tab), inset `#FFFFFF` search bar with `Alt+Space` keycap badge, 45/55 split results list (`#336698` steel-blue selection) and live preview pane, and bottom keyboard shortcut bar.
-- **Pluggable `SearchProvider` Architecture:**
-  - `ApplicationProvider` — scans `/boot/system/apps`, `/boot/system/preferences`, and `/boot/home/config/apps` with case-insensitive exact/prefix/word-boundary/subsequence fuzzy ranking.
-  - `BfsQueryProvider` — runs bounded RenkuOS BFS live queries (`/bin/query`) with safe token sanitization and bounded 8 KiB file previews.
-  - `CalculatorProvider` — pure-Rust recursive-descent arithmetic evaluator (`+ - * / ( )`) and binary/SI unit converter (`MiB`, `GiB`, `KiB`, `bytes`, `km`/`mi`, `C`/`F`).
-  - `ActionProvider` — quick RenkuOS system actions (Light/Dark Mode, System Settings, Lock Screen, Sleep, Restart).
-- **Full Localization (i18n):** Zero hardcoded UI strings; loads RenkuOS `.catkeys` catalogs from `/boot/system/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight/` or built-in catalogs (`en`, `fr`, `de`, `es`, `ja`) based on `LC_ALL`/`LC_MESSAGES`/`LANG` (or `--locale <lang>`).
-- **Keyboard-First Navigation:** Type to search, `Up`/`Down` to select, `Enter` to open, `Alt+Enter` to reveal in Tracker, `Esc` to dismiss.
+- **Borderless RenkuOS-Authentic UI (`860×520`, centered at 21% from top):**
+  - Classic RenkuOS beveled chrome (`#D8D8D8`/`#E6E6E6`, `1px #7A7A7A` outer border + `1px #FFFFFF` inner bevel, `#336698` steel-blue selection).
+  - **Moveable & Resizable:** Grab the top `12px` drag handle (or `Alt+Drag` anywhere) to move; grab the bottom-right resize grip to resize dynamically (min `560×360`).
+  - **Classic RenkuOS Vertical Scrollbar:** Appears automatically when results exceed the visible height, with clickable `^`/`v` arrows, mouse-wheel scrolling, and arrow-key auto-scroll.
+  - **Full Pointer & Keyboard Ergonomics:** Single-click a row to select, double-click to open, or click the primary **Open / Copy / Run** and **Reveal in Tracker** buttons, **Clear**, or **Esc Close**.
+- **Pluggable `SearchProvider` Engine:**
+  - **Applications:** Scans `/boot/system/apps`, `/boot/system/preferences`, and `/boot/home/config/apps` with case-insensitive exact > prefix > word-boundary > substring > subsequence ranking.
+  - **Files (Live Search):** Queries mounted BFS volumes via `/bin/query` with bounded 8 KiB file previews and unescaped display paths.
+  - **Inline Calculator & Unit Converter:** Pure-Rust recursive-descent arithmetic (`+ - * / ( )`) and unit conversions (`MiB`, `GiB`, `KiB`, `bytes`, `km`/`mi`, `C`/`F`) with comma formatting.
+  - **System Actions:** Light/Dark Mode toggle, System Settings, Lock Screen, Sleep, and Restart.
+- **Built-In Settings Panel (Excluded Directories):**
+  - Click **Settings** in the top bar (or launch with `--settings`) to add, remove, or reset directories excluded from live search.
+  - Persists to `/boot/home/config/settings/RenkuSpotLight/settings.conf` with sensible RenkuOS defaults:
+    - `/boot/home/config/settings`
+    - `/boot/home/config/cache`
+    - `/boot/home/.cache`
+    - `/boot/home/Desktop/Trash`
+    - `/boot/system/cache`
+    - `/boot/system/develop`
+    - `/boot/system/var`
+- **Single-Instance `Alt+Space` Toggle:**
+  - Pressing `Alt+Space` opens Spotlight if closed and dismisses it cleanly if already open (PID guard at `/tmp/renku-spotlight.pid`).
+- **Full Localization (`.catkeys`):**
+  - Zero hardcoded user-facing strings; loads installed catalogs from `/boot/system/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight/` or built-in catalogs (`en`, `fr`, `de`, `es`, `ja`) based on `LC_ALL`/`LC_MESSAGES`/`LANG` (or `--locale`).
 
-## Building & Testing
+---
+
+## Installing the `.hpkg` Package on RenkuOS
+
+Copy `dist/renku_spotlight-0.1.0-1-x86_64.hpkg` to your RenkuOS machine and install it into `/boot/system/packages/`:
 
 ```bash
-# Run host unit tests (fuzzy scorer, calculator, i18n .catkeys, bounded preview, providers)
-cargo test --target x86_64-unknown-linux-gnu
+cp renku_spotlight-0.1.0-1-x86_64.hpkg /boot/system/packages/
+```
 
-# Cross-compile for RenkuOS x86_64
+This installs:
+- `/boot/system/apps/RenkuSpotLight` (and `/boot/system/bin/renku-spotlight`)
+- Deskbar Applications menu entry (`RenkuSpotLight`)
+- Localization catalogs under `/boot/system/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight/`
+
+---
+
+## Global `Alt+Space` Shortcut Setup
+
+### Option A — One-Click CLI Flag (Recommended)
+Run once after installing the `.hpkg`:
+
+```bash
+renku-spotlight --install-shortcut
+```
+
+Or click **Install Alt+Space Shortcut** directly inside the **Settings** panel.
+This writes a native `ShortcutsSpec` entry into `/boot/home/config/settings/shortcuts_settings`, which `input_server`'s `shortcut_catcher` reloads live (no reboot required).
+
+### Option B — Manual Setup via Shortcuts Preflet
+1. Open **Deskbar → Preferences → Shortcuts**.
+2. Click **Add**, select **Command (`Alt`) + Space**, and set Action to `/boot/system/apps/RenkuSpotLight`.
+3. Click **Save**.
+
+---
+
+## Command-Line Options
+
+```text
+Usage: renku-spotlight [options]
+  --install-shortcut       Register global Alt+Space shortcut in shortcuts_settings
+  --settings               Open directly to the Excluded Directories settings panel
+  --query <text>           Pre-fill the search query on startup
+  --locale <locale>        Override locale (e.g. fr_FR.UTF-8, de_DE.UTF-8)
+  --no-toggle              Skip single-instance toggle (allow multiple instances)
+  --headless-frames <N>    Render N frames headlessly for GPU verification
+  -h, --help               Show this help message
+```
+
+---
+
+## Building From Source & Packaging
+
+### 1. Run Host Unit Tests
+```bash
+cargo test --target x86_64-unknown-linux-gnu
+```
+
+### 2. Cross-Compile for RenkuOS (`x86_64-unknown-haiku`)
+Requires a RenkuOS/Haiku `x86_64` sysroot (see [`ltouati/renku-gpui`](https://github.com/ltouati/renku-gpui) `scripts/setup-sysroot.sh`) and `nightly-2026-11-03` (`rust-src` component):
+
+```bash
 cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku
 ```
 
-## Running on RenkuOS
-
+### 3. Build the `.hpkg` Package
 ```bash
-# Interactive borderless overlay
-./renku-spotlight
-
-# Headless GPU verification with prefilled query and locale
-./renku-spotlight --headless-frames 15 --query "128 MiB"
-./renku-spotlight --headless-frames 10 --query "Media" --locale fr_FR.UTF-8
+./scripts/build-hpkg.sh
+# Output: dist/renku_spotlight-0.1.0-1-x86_64.hpkg
 ```
+
+---
+
+## CI Pipeline
+
+GitHub Actions (`.github/workflows/ci.yml`) automatically runs on every push and pull request to `main`:
+- Full Rust unit test suite (`fuzzy`, `calc`, `i18n`, `preview`, `providers`, `settings`, `instance`, `shortcut`)
+- Packaging script syntax check (`bash -n scripts/build-hpkg.sh`) and `.catkeys` catalog header validation
+
+---
 
 ## License
 

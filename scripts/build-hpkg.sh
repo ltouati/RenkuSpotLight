@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Copyright 2026, RenkuOS Contributors.
+# SPDX-License-Identifier: MIT
+#
+# Build a standalone RenkuOS/Haiku .hpkg package for RenkuSpotLight.
+# Uses either the native /boot/system/bin/package tool (on RenkuOS) or the
+# cross-host `package` tool from a Haiku/RenkuOS build tree (PACKAGE_TOOL env var).
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="${VERSION:-0.1.0}"
+BINARY="${BINARY:-$ROOT_DIR/target/x86_64-unknown-haiku/release/renku-spotlight}"
+OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
+PACKAGE_TOOL="${PACKAGE_TOOL:-}"
+
+if [[ -z "$PACKAGE_TOOL" ]]; then
+  if command -v package >/dev/null 2>&1; then
+    PACKAGE_TOOL="$(command -v package)"
+  elif [[ -x "/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/package/package" ]]; then
+    PACKAGE_TOOL="/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/package/package"
+    export LD_LIBRARY_PATH="/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/lib:${LD_LIBRARY_PATH:-}"
+  else
+    echo "Error: Haiku 'package' tool not found. Set PACKAGE_TOOL=/path/to/package." >&2
+    exit 1
+  fi
+fi
+
+if [[ ! -f "$BINARY" ]]; then
+  echo "Error: binary not found at $BINARY. Build first with:" >&2
+  echo "  cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku" >&2
+  exit 1
+fi
+
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+
+mkdir -p "$STAGE_DIR/apps"
+mkdir -p "$STAGE_DIR/bin"
+mkdir -p "$STAGE_DIR/data/deskbar/menu/Applications"
+mkdir -p "$STAGE_DIR/data/licenses"
+mkdir -p "$STAGE_DIR/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight"
+mkdir -p "$OUT_DIR"
+
+cp "$BINARY" "$STAGE_DIR/apps/RenkuSpotLight"
+chmod 0755 "$STAGE_DIR/apps/RenkuSpotLight"
+ln -sf "../apps/RenkuSpotLight" "$STAGE_DIR/bin/renku-spotlight"
+ln -sf "../../../../apps/RenkuSpotLight" "$STAGE_DIR/data/deskbar/menu/Applications/RenkuSpotLight"
+cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/data/licenses/MIT"
+
+cp "$ROOT_DIR"/data/catalogs/*.catkeys \
+  "$STAGE_DIR/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight/"
+
+sed "s/@VERSION@/$VERSION/g" "$ROOT_DIR/packaging/PackageInfo.in" > "$STAGE_DIR/.PackageInfo"
+
+HPKG_PATH="$OUT_DIR/renku_spotlight-${VERSION}-1-x86_64.hpkg"
+rm -f "$HPKG_PATH"
+"$PACKAGE_TOOL" create -C "$STAGE_DIR" "$HPKG_PATH"
+
+echo "[OK] Built package: $HPKG_PATH"
+"$PACKAGE_TOOL" list "$HPKG_PATH"

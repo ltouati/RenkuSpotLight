@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-lint:
+    name: Host Unit Tests & Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust nightly toolchain (matching rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-03
+          components: rust-src, rustfmt
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests (fuzzy, calc, i18n, preview, providers, settings, toggle)
+        run: cargo test --target x86_64-unknown-linux-gnu
+
+      - name: Validate packaging scripts and .catkeys catalogs
+        run: |
+          bash -n scripts/build-hpkg.sh
+          test -f packaging/PackageInfo.in
+          for f in data/catalogs/*.catkeys; do
+            echo "Checking $f"
+            head -n 1 "$f" | grep -q "application/x-vnd.RenkuOS-Spotlight"
+          done

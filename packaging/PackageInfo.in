@@ -1,0 +1,27 @@
+name			renku_spotlight
+version			@VERSION@-1
+architecture		x86_64
+summary			"Spotlight-class unified launcher for RenkuOS built on GPUI"
+description		"RenkuSpotLight is a fast, borderless unified launcher for RenkuOS built in Rust with GPUI (gpui.rs) and Blade/Vulkan. Features instant app search, live filesystem queries, inline calculator and unit conversions, excluded-directory settings, single-instance Alt+Space toggle, and full .catkeys localization."
+packager		"RenkuOS Contributors <contributors@renkuos.org>"
+vendor			"RenkuOS"
+licenses {
+	"MIT"
+}
+copyrights {
+	"2026 RenkuOS Contributors"
+}
+provides {
+	renku_spotlight = @VERSION@
+	app:RenkuSpotLight = @VERSION@
+	cmd:renku_spotlight = @VERSION@
+}
+requires {
+	haiku
+}
+urls {
+	"https://github.com/ltouati/RenkuSpotLight"
+}
+source-urls {
+	"https://github.com/ltouati/RenkuSpotLight"
+}

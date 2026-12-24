@@ -26,3 +26,11 @@ Copy	Spotlight		Kopieren
 Run	Spotlight		Ausfuehren
 Clear	Spotlight		Leeren
 Copied	Spotlight		Kopiert
+Excluded Directories	Spotlight		Ausgeschlossene Verzeichnisse
+Directories skipped during live search.	Spotlight		Verzeichnisse, die bei der Suche uebersprungen werden.
+Type a directory path to exclude (e.g. /boot/home/tmp)...	Spotlight		Pfad zum Ausschliessen eingeben (z.B. /boot/home/tmp)...
+Add	Spotlight		Hinzufuegen
+Remove	Spotlight		Entfernen
+Done	Spotlight		Fertig
+Reset Defaults	Spotlight		Zuruecksetzen
+Install Alt+Space Shortcut	Spotlight		Alt+Leertaste installieren

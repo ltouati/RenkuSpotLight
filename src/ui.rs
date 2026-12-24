@@ -12,6 +12,8 @@
 
 use crate::i18n::Catalog;
 use crate::providers::{ResultAction, ResultCategory, SearchEngine, SearchResult};
+use crate::settings::SpotlightSettings;
+use crate::shortcut;
 use gpui::{
     Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement, Render, ScrollDelta, ScrollEvent, Styled, Window, div,
@@ -24,11 +26,14 @@ const ROW_HEIGHT_PX: f32 = 52.0;
 pub struct SpotlightView {
     engine: SearchEngine,
     catalog: Catalog,
+    settings: SpotlightSettings,
     query: String,
     results: Vec<SearchResult>,
     selected_index: usize,
     scroll_offset: usize,
     last_visible_rows: usize,
+    show_settings: bool,
+    new_dir_input: String,
     focus_handle: FocusHandle,
     status_feedback: Option<String>,
 }
@@ -37,29 +42,39 @@ impl SpotlightView {
     pub fn new(
         engine: SearchEngine,
         catalog: Catalog,
+        settings: SpotlightSettings,
         initial_query: String,
+        open_settings: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let results = engine.search(&initial_query, 15);
+        let results = engine.search_filtered(&initial_query, 15, &settings);
         let focus_handle = cx.focus_handle();
         Self {
             engine,
             catalog,
+            settings,
             query: initial_query,
             results,
             selected_index: 0,
             scroll_offset: 0,
             last_visible_rows: 7,
+            show_settings: open_settings,
+            new_dir_input: String::new(),
             focus_handle,
             status_feedback: None,
         }
     }
 
     fn refresh_results(&mut self) {
-        self.results = self.engine.search(&self.query, 15);
+        self.results = self.engine.search_filtered(&self.query, 15, &self.settings);
         self.selected_index = 0;
         self.scroll_offset = 0;
         self.status_feedback = None;
+    }
+
+    fn save_settings_and_refresh(&mut self) {
+        let _ = self.settings.save_default();
+        self.refresh_results();
     }
 
     fn clamp_scroll(&mut self, visible_rows: usize) {
@@ -134,6 +149,35 @@ impl SpotlightView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_settings {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.show_settings = false;
+                    cx.notify();
+                }
+                "backspace" => {
+                    self.new_dir_input.pop();
+                    cx.notify();
+                }
+                "enter" => {
+                    if self.settings.add_excluded_dir(&self.new_dir_input) {
+                        self.new_dir_input.clear();
+                        self.save_settings_and_refresh();
+                    }
+                    cx.notify();
+                }
+                _ => {
+                    if let Some(ch) = &event.keystroke.key_char {
+                        if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+                            self.new_dir_input.push_str(ch);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
         match event.keystroke.key.as_str() {
             "up" => {
                 self.move_selection(-1);
@@ -647,6 +691,269 @@ impl SpotlightView {
 
         pane
     }
+
+    fn render_settings_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div()
+            .flex_1()
+            .w_full()
+            .bg(rgb(0xffffff))
+            .border_1()
+            .border_color(rgb(0xbdbdbd))
+            .rounded(px(2.0))
+            .flex()
+            .flex_col()
+            .overflow_hidden();
+
+        for (idx, dir) in self.settings.excluded_dirs.iter().enumerate().take(8) {
+            list = list.child(
+                div()
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(12.0))
+                    .border_b_1()
+                    .border_color(rgb(0xebebeb))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0x111111))
+                            .child(dir.clone()),
+                    )
+                    .child(
+                        div()
+                            .h(px(22.0))
+                            .px(px(8.0))
+                            .pb(px(2.0))
+                            .bg(rgb(0xeeeeee))
+                            .border_1()
+                            .border_color(rgb(0xa8a8a8))
+                            .rounded(px(2.0))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(rgb(0x333333))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _ev, _win, cx| {
+                                    this.settings.remove_excluded_dir(idx);
+                                    this.save_settings_and_refresh();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(self.catalog.tr("Remove").to_string()),
+                    ),
+            );
+        }
+
+        let input_display = if self.new_dir_input.is_empty() {
+            self.catalog
+                .tr("Type a directory path to exclude (e.g. /boot/home/tmp)...")
+                .to_string()
+        } else {
+            self.new_dir_input.clone()
+        };
+        let input_color = if self.new_dir_input.is_empty() {
+            0x777777
+        } else {
+            0x000000
+        };
+
+        let mut panel = div()
+            .flex_1()
+            .w_full()
+            .bg(rgb(0xf4f4f4))
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .overflow_hidden()
+            // Header row
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .text_color(rgb(0x000000))
+                                    .child(self.catalog.tr("Excluded Directories").to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x555555))
+                                    .child(
+                                        self.catalog
+                                            .tr("Directories skipped during live search.")
+                                            .to_string(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(28.0))
+                            .px(px(12.0))
+                            .pb(px(2.0))
+                            .bg(rgb(0x336698))
+                            .border_1()
+                            .border_color(rgb(0x22496e))
+                            .rounded(px(2.0))
+                            .flex()
+                            .items_center()
+                            .text_sm()
+                            .text_color(rgb(0xffffff))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _ev, _win, cx| {
+                                    this.show_settings = false;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(self.catalog.tr("Done").to_string()),
+                    ),
+            )
+            // Add directory input row
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(0x9e9e9e))
+                            .rounded(px(2.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(input_color))
+                                    .child(input_display),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .pb(px(2.0))
+                            .bg(rgb(0xeaeaea))
+                            .border_1()
+                            .border_color(rgb(0x9a9a9a))
+                            .rounded(px(2.0))
+                            .flex()
+                            .items_center()
+                            .text_sm()
+                            .text_color(rgb(0x222222))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _ev, _win, cx| {
+                                    if this.settings.add_excluded_dir(&this.new_dir_input) {
+                                        this.new_dir_input.clear();
+                                        this.save_settings_and_refresh();
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child(self.catalog.tr("Add").to_string()),
+                    ),
+            )
+            // List of excluded directories
+            .child(list)
+            // Bottom actions: Reset Defaults + Install Alt+Space Shortcut
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .h(px(28.0))
+                            .px(px(12.0))
+                            .pb(px(2.0))
+                            .bg(rgb(0xeaeaea))
+                            .border_1()
+                            .border_color(rgb(0x9a9a9a))
+                            .rounded(px(2.0))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(rgb(0x222222))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _ev, _win, cx| {
+                                    this.settings.reset_defaults();
+                                    this.save_settings_and_refresh();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(self.catalog.tr("Reset Defaults").to_string()),
+                    )
+                    .child(
+                        div()
+                            .h(px(28.0))
+                            .px(px(12.0))
+                            .pb(px(2.0))
+                            .bg(rgb(0xeaeaea))
+                            .border_1()
+                            .border_color(rgb(0x9a9a9a))
+                            .rounded(px(2.0))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(rgb(0x222222))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _ev, _win, cx| {
+                                    let bin = shortcut::resolve_install_binary_path(None);
+                                    match shortcut::install_global_shortcut(&bin) {
+                                        Ok(msg) => this.status_feedback = Some(msg),
+                                        Err(err) => this.status_feedback = Some(err),
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child(self.catalog.tr("Install Alt+Space Shortcut").to_string()),
+                    ),
+            );
+
+        if let Some(feedback) = &self.status_feedback {
+            panel = panel.child(
+                div()
+                    .bg(rgb(0xeaf3fb))
+                    .border_1()
+                    .border_color(rgb(0x336698))
+                    .rounded(px(2.0))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .text_xs()
+                    .text_color(rgb(0x1f4970))
+                    .child(feedback.clone()),
+            );
+        }
+
+        panel
+    }
 }
 
 impl Focusable for SpotlightView {
@@ -803,6 +1110,40 @@ impl Render for SpotlightView {
                                                     .h(px(24.0))
                                                     .px(px(8.0))
                                                     .pb(px(2.0))
+                                                    .bg(rgb(if self.show_settings {
+                                                        0x336698
+                                                    } else {
+                                                        0xe8e8e8
+                                                    }))
+                                                    .border_1()
+                                                    .border_color(rgb(if self.show_settings {
+                                                        0x22496e
+                                                    } else {
+                                                        0x9a9a9a
+                                                    }))
+                                                    .rounded(px(2.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_xs()
+                                                    .text_color(rgb(if self.show_settings {
+                                                        0xffffff
+                                                    } else {
+                                                        0x333333
+                                                    }))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|this, _ev, _win, cx| {
+                                                            this.show_settings = !this.show_settings;
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                    .child(self.catalog.tr("Settings").to_string()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h(px(24.0))
+                                                    .px(px(8.0))
+                                                    .pb(px(2.0))
                                                     .bg(rgb(0xe8e8e8))
                                                     .border_1()
                                                     .border_color(rgb(0x9a9a9a))
@@ -816,8 +1157,16 @@ impl Render for SpotlightView {
                                     ),
                             ),
                     )
-                    // Split Body with 1px #BDBDBD vertical divider
-                    .child(
+                    // Main Body: Settings panel OR 44% / 56% Split Search Results + Preview
+                    .child(if self.show_settings {
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(self.render_settings_panel(cx))
+                    } else {
                         div()
                             .flex_1()
                             .w_full()
@@ -826,8 +1175,8 @@ impl Render for SpotlightView {
                             .overflow_hidden()
                             .child(self.render_results_list(visible_rows, list_h, cx))
                             .child(div().w(px(1.0)).h_full().bg(rgb(0xbdbdbd)))
-                            .child(self.render_preview_pane(cx)),
-                    )
+                            .child(self.render_preview_pane(cx))
+                    })
                     // Bottom Status Bar (32px, #E0E0E0, clickable keycaps + result count + resize grip)
                     .child(
                         div()
