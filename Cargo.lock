@@ -1075,7 +1075,7 @@ dependencies = [
 [[package]]
 name = "gpui-renku"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#e57b41218eac49d969e5b5a6a70deef160cceb6b"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#3af673d5e40051f2d102daf8776e3378988fa8ab"
 dependencies = [
  "anyhow",
  "blade-graphics",
@@ -2452,7 +2452,7 @@ dependencies = [
 [[package]]
 name = "renku-window"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#e57b41218eac49d969e5b5a6a70deef160cceb6b"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#3af673d5e40051f2d102daf8776e3378988fa8ab"
 dependencies = [
  "cc",
 ]

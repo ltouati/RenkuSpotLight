@@ -262,7 +262,8 @@ impl SearchProvider for BfsQueryProvider {
         let mut results = Vec::new();
 
         for line in stdout.lines().take(limit * 2) {
-            let path = PathBuf::from(line.trim());
+            let unescaped = line.trim().replace("\\ ", " ");
+            let path = PathBuf::from(unescaped);
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
