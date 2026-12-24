@@ -64,7 +64,8 @@ impl SpotlightView {
     }
 
     fn row_height(&self) -> f32 {
-        (self.theme.plain_font_size * 3.8).clamp(44.0, 56.0)
+        // BeOS/Haiku HIG: generous two-line list item height scaling with live font size
+        (self.theme.plain_font_size * 3.8).max(52.0)
     }
 
     fn refresh_results(&mut self) {
@@ -406,15 +407,15 @@ impl SpotlightView {
                     items_col = items_col.child(
                         div()
                             .w_full()
-                            .h(px(22.0))
-                            .pb(px(1.0))
+                            .h(px((body_fs - 2.0).max(10.0) + 14.0))
+                            .pb(px(3.0))
                             .bg(rgb(header_bg))
                             .border_b_1()
                             .border_color(rgb(border_col))
-                            .px(px(10.0))
+                            .px(px(14.0))
                             .flex()
                             .items_center()
-                            .text_size(px((body_fs - 2.0).max(9.5)))
+                            .text_size(px((body_fs - 2.0).max(10.0)))
                             .text_color(rgb(HaikuTheme::shade(self.theme.panel_text, 80)))
                             .child(header_label),
                     );
@@ -469,15 +470,15 @@ impl SpotlightView {
                     div()
                         .w_full()
                         .h(px(row_h))
-                        .px(px(10.0))
-                        .py(px(5.0))
+                        .px(px(14.0))
+                        .py(px(9.0))
                         .bg(rgb(row_bg))
                         .border_b_1()
                         .border_color(rgb(HaikuTheme::shade(row_bg, -14)))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(9.0))
+                        .gap(px(12.0))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _win, cx| {
@@ -493,12 +494,12 @@ impl SpotlightView {
                         .child(
                             div()
                                 .flex_1()
-                                .pr(px(4.0))
+                                .pr(px(6.0))
                                 .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .justify_center()
-                                .gap(px(1.0))
+                                .gap(px(3.0))
                                 .child(
                                     div()
                                         .text_size(px(body_fs))
@@ -507,6 +508,7 @@ impl SpotlightView {
                                 )
                                 .child(
                                     div()
+                                        .pb(px(3.0))
                                         .text_size(px(sub_fs))
                                         .text_color(rgb(sub_fg))
                                         .child(item.subtitle),
