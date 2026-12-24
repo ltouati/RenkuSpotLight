@@ -102,6 +102,7 @@ impl Render for SpotlightPrefsView {
         if !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
         }
+        window.request_animation_frame();
 
         let body_fs = self.theme.plain_font_size;
         let sub_fs = (body_fs - 2.0).max(10.0);

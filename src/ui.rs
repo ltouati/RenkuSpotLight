@@ -775,6 +775,7 @@ impl Render for SpotlightView {
         if !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
         }
+        window.request_animation_frame();
 
         let vp_h = f32::from(window.viewport_size().height);
         let list_h = (vp_h - 114.0).max(160.0);
