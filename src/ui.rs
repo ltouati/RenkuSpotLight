@@ -257,10 +257,11 @@ impl SpotlightView {
     }
 
     fn keycap(&self, label: &str) -> impl IntoElement {
+        let cap_fs = (self.theme.plain_font_size - 2.0).max(10.0);
         div()
-            .h(px(20.0))
-            .px(px(6.0))
-            .pb(px(2.0))
+            .h(px(cap_fs + 10.0))
+            .px(px(7.0))
+            .pb(px(3.0))
             .bg(rgb(self.theme.control_bg))
             .border_1()
             .border_color(rgb(self.theme.control_border))
@@ -268,7 +269,7 @@ impl SpotlightView {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px((self.theme.plain_font_size - 1.5).max(10.0)))
+            .text_size(px(cap_fs))
             .text_color(rgb(self.theme.control_text))
             .child(label.to_string())
     }
@@ -528,6 +529,8 @@ impl SpotlightView {
                         .child(
                             div()
                                 .flex_1()
+                                .pr(px(4.0))
+                                .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .justify_center()
@@ -634,18 +637,22 @@ impl SpotlightView {
                 .child(Self::badge_glyph(selected.category))
         };
 
-        let mut badge_row = div().flex().flex_row().gap(px(6.0));
+        let badge_fs = (body_fs - 2.5).max(10.0);
+        let mut badge_row = div().flex().flex_row().items_center().gap(px(6.0));
         for b in &selected.badges {
             badge_row = badge_row.child(
                 div()
+                    .h(px(badge_fs + 10.0))
                     .bg(rgb(self.theme.control_bg))
                     .border_1()
                     .border_color(rgb(self.theme.control_border))
                     .rounded(px(2.0))
-                    .px(px(7.0))
-                    .py(px(2.0))
+                    .px(px(8.0))
                     .pb(px(3.0))
-                    .text_size(px(sub_fs))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(badge_fs))
                     .text_color(rgb(self.theme.control_text))
                     .child(self.catalog.tr(b).to_string()),
             );
@@ -664,7 +671,8 @@ impl SpotlightView {
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .gap(px(5.0))
+                            .items_start()
+                            .gap(px(6.0))
                             .child(
                                 div()
                                     .text_size(px(head_fs))
@@ -705,11 +713,12 @@ impl SpotlightView {
                     ),
             );
 
+        let btn_h = body_fs + 16.0;
         let mut actions_row = div().flex().flex_row().items_center().gap(px(8.0)).child(
             div()
-                .h(px(28.0))
+                .h(px(btn_h))
                 .px(px(16.0))
-                .pb(px(2.0))
+                .pb(px(4.0))
                 .bg(rgb(self.theme.control_highlight))
                 .border_1()
                 .border_color(rgb(HaikuTheme::shade(self.theme.control_highlight, -24)))
@@ -732,9 +741,9 @@ impl SpotlightView {
         if has_path {
             actions_row = actions_row.child(
                 div()
-                    .h(px(28.0))
-                    .px(px(12.0))
-                    .pb(px(2.0))
+                    .h(px(btn_h))
+                    .px(px(14.0))
+                    .pb(px(4.0))
                     .bg(rgb(self.theme.control_bg))
                     .border_1()
                     .border_color(rgb(self.theme.control_border))
@@ -1218,15 +1227,16 @@ impl Render for SpotlightView {
                                             .when(!is_empty, |row| {
                                                 row.child(
                                                     div()
-                                                        .h(px(24.0))
-                                                        .px(px(8.0))
-                                                        .pb(px(2.0))
+                                                        .h(px(sub_fs + 12.0))
+                                                        .px(px(9.0))
+                                                        .pb(px(3.0))
                                                         .bg(rgb(self.theme.control_bg))
                                                         .border_1()
                                                         .border_color(rgb(border_col))
                                                         .rounded(px(2.0))
                                                         .flex()
                                                         .items_center()
+                                                        .justify_center()
                                                         .text_size(px(sub_fs))
                                                         .text_color(rgb(self.theme.control_text))
                                                         .on_mouse_down(
@@ -1242,9 +1252,9 @@ impl Render for SpotlightView {
                                             })
                                             .child(
                                                 div()
-                                                    .h(px(24.0))
-                                                    .px(px(8.0))
-                                                    .pb(px(2.0))
+                                                    .h(px(sub_fs + 12.0))
+                                                    .px(px(9.0))
+                                                    .pb(px(3.0))
                                                     .bg(rgb(if self.show_settings {
                                                         self.theme.control_highlight
                                                     } else {
@@ -1262,6 +1272,7 @@ impl Render for SpotlightView {
                                                     .rounded(px(2.0))
                                                     .flex()
                                                     .items_center()
+                                                    .justify_center()
                                                     .text_size(px(sub_fs))
                                                     .text_color(rgb(if self.show_settings {
                                                         0xffffff
@@ -1280,15 +1291,16 @@ impl Render for SpotlightView {
                                             )
                                             .child(
                                                 div()
-                                                    .h(px(24.0))
-                                                    .px(px(8.0))
-                                                    .pb(px(2.0))
+                                                    .h(px(sub_fs + 12.0))
+                                                    .px(px(9.0))
+                                                    .pb(px(3.0))
                                                     .bg(rgb(self.theme.control_bg))
                                                     .border_1()
                                                     .border_color(rgb(border_col))
                                                     .rounded(px(2.0))
                                                     .flex()
                                                     .items_center()
+                                                    .justify_center()
                                                     .text_size(px(sub_fs))
                                                     .text_color(rgb(self.theme.control_text))
                                                     .child(shortcut_badge),
@@ -1301,7 +1313,7 @@ impl Render for SpotlightView {
                     .child(
                         div()
                             .w_full()
-                            .h(px(30.0))
+                            .h(px(sub_fs + 18.0))
                             .pl(px(12.0))
                             .pr(px(4.0))
                             .bg(rgb(panel_bg))
