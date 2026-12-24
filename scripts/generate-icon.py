@@ -162,8 +162,8 @@ def main():
 
     app_rdef = format_rdef(
         "application/x-vnd.RenkuOS-Spotlight",
-        "RenkuSpotLight",
-        "RenkuSpotLight 0.1.0 - Unified launcher for RenkuOS",
+        "Spotlight",
+        "Spotlight 0.1.0 - Unified launcher for RenkuOS",
         spotlight_hvif(is_prefs=False),
     )
     prefs_rdef = format_rdef(

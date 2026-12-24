@@ -70,7 +70,7 @@ if [[ -x "$RC_TOOL" && -x "$XRES_TOOL" && -f "$ROOT_DIR/packaging/RenkuSpotLight
 fi
 
 ln -sf "../apps/RenkuSpotLight" "$STAGE_DIR/bin/renku-spotlight"
-ln -sf "../../../../apps/RenkuSpotLight" "$STAGE_DIR/data/deskbar/menu/Applications/RenkuSpotLight"
+ln -sf "../../../../apps/RenkuSpotLight" "$STAGE_DIR/data/deskbar/menu/Applications/Spotlight"
 ln -sf "../../../../preferences/Spotlight" "$STAGE_DIR/data/deskbar/menu/Preferences/Spotlight"
 cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/data/licenses/MIT"
 

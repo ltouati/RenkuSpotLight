@@ -8,8 +8,8 @@ resource app_version {
 	minor      = 0,
 	variety    = B_APPV_FINAL,
 	internal   = 0,
-	short_info = "RenkuSpotLight",
-	long_info  = "RenkuSpotLight 0.1.0 - Unified launcher for RenkuOS"
+	short_info = "Spotlight",
+	long_info  = "Spotlight 0.1.0 - Unified launcher for RenkuOS"
 };
 
 resource vector_icon {
