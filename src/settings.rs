@@ -12,6 +12,8 @@ pub const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
     "/boot/home/Desktop/Trash",
     "/boot/system/cache",
     "/boot/system/develop",
+    "/boot/system/lib",
+    "/boot/system/packages/administrative",
     "/boot/system/var",
 ];
 
@@ -125,6 +127,8 @@ mod tests {
         assert!(settings.is_excluded(Path::new("/boot/home/config/settings/Media/MediaPrefs")));
         assert!(settings.is_excluded(Path::new("/boot/home/config/cache/mesa")));
         assert!(settings.is_excluded(Path::new("/boot/system/develop/headers/os")));
+        assert!(settings.is_excluded(Path::new("/boot/system/lib/perl5/Term.pm")));
+        assert!(settings.is_excluded(Path::new("/boot/system/packages/administrative/state_1")));
         assert!(!settings.is_excluded(Path::new("/boot/home/Documents/notes.md")));
         assert!(!settings.is_excluded(Path::new("/boot/system/apps/MediaPlayer")));
     }

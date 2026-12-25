@@ -1,4 +1,7 @@
 #!/bin/sh
+# Copyright 2026, RenkuOS Contributors.
+# SPDX-License-Identifier: MIT
+#
 # Sample RenkuSpotLight runtime capability plugin.
 # Copy to /boot/home/config/non-packaged/add-ons/RenkuSpotLight/ and chmod +x.
 # Triggered when typing "uptime" or "date" in RenkuSpotLight.

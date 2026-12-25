@@ -1075,7 +1075,7 @@ dependencies = [
 [[package]]
 name = "gpui-renku"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#cc37d2d77da462faa8da8f60eae48ee88c58ef47"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#ee42974500d019c14b7b547306b083ab52b0fb37"
 dependencies = [
  "anyhow",
  "blade-graphics",
@@ -1086,6 +1086,7 @@ dependencies = [
  "parking_lot",
  "raw-window-handle",
  "renku-window",
+ "serde",
  "uuid",
 ]
 
@@ -2445,11 +2446,11 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "renku-kit"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#cc37d2d77da462faa8da8f60eae48ee88c58ef47"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#ee42974500d019c14b7b547306b083ab52b0fb37"
 dependencies = [
- "cc",
  "gpui",
  "image",
+ "renku-window",
  "smallvec",
 ]
 
@@ -2462,13 +2463,14 @@ dependencies = [
  "gpui-renku",
  "libc",
  "renku-kit",
+ "renku-window",
  "serde_json",
 ]
 
 [[package]]
 name = "renku-window"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#cc37d2d77da462faa8da8f60eae48ee88c58ef47"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#ee42974500d019c14b7b547306b083ab52b0fb37"
 dependencies = [
  "cc",
 ]

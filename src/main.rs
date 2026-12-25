@@ -89,6 +89,12 @@ fn main() {
     println!("  RenkuOS Spotlight (GPUI + Blade/Vulkan)");
     println!("============================================================");
 
+    let _headless_app = if headless_frames.is_some() {
+        renku_window::App::init(APP_SIGNATURE).ok()
+    } else {
+        None
+    };
+
     let platform = if let Some(frames) = headless_frames {
         RenkuPlatform::new_headless(frames)
     } else {
@@ -111,8 +117,10 @@ fn main() {
                 titlebar: None,
                 ..Default::default()
             },
-            move |_window, cx| {
-                cx.new(|cx| SpotlightView::new(engine, catalog, settings, theme, initial_query, cx))
+            move |window, cx| {
+                cx.new(|cx| {
+                    SpotlightView::new(engine, catalog, settings, theme, initial_query, window, cx)
+                })
             },
         )
         .detach();

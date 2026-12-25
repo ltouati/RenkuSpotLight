@@ -1,3 +1,6 @@
+# Copyright 2026, RenkuOS Contributors.
+# SPDX-License-Identifier: MIT
+
 name: CI
 
 on:
@@ -8,26 +11,35 @@ on:
 
 jobs:
   test-and-lint:
-    name: Host Unit Tests & Checks
+    name: Host Unit Tests, Clippy & Packaging Checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust nightly toolchain (matching rust-toolchain.toml)
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: nightly-2026-11-03
-          components: rust-src, rustfmt
+      - name: Install system fonts
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+
+      - name: Install pinned nightly toolchain & clippy
+        run: |
+          rustup show
+          rustup component add clippy
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
-      - name: Run unit tests (fuzzy, calc, i18n, preview, providers, settings, toggle)
+      - name: Run unit tests (fuzzy, calc, i18n, preview, providers, bfs_query, settings, toggle)
         run: cargo test --target x86_64-unknown-linux-gnu
 
-      - name: Validate packaging scripts and .catkeys catalogs
+      - name: Run Clippy (-D warnings)
+        run: cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
+
+      - name: Validate SPDX headers, packaging scripts, and .catkeys catalogs
         run: |
+          set -euo pipefail
+          for f in $(git ls-files | grep -E '\.(rs|cpp|c|h|sh)$'); do
+            head -n 5 "$f" | grep -q 'SPDX-License-Identifier' || { echo "Missing SPDX: $f"; exit 1; }
+          done
           bash -n scripts/build-hpkg.sh
           test -f packaging/PackageInfo.in
           for f in data/catalogs/*.catkeys; do

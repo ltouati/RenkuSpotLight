@@ -3,3 +3,6 @@
 *.swp
 .DS_Store
 /dist
+
+sdk/renku-spotlight-sdk/target/
+sdk/renku-spotlight-sdk/Cargo.lock

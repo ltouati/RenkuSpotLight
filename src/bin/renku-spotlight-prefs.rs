@@ -33,7 +33,12 @@ struct SpotlightPrefsView {
 }
 
 impl SpotlightPrefsView {
-    fn new(catalog: Catalog, theme: HaikuTheme, cx: &mut Context<Self>) -> Self {
+    fn new(catalog: Catalog, theme: HaikuTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_appearance(window, |this, _win, cx| {
+            this.theme = HaikuTheme::from_system();
+            cx.notify();
+        })
+        .detach();
         let settings = SpotlightSettings::load_default();
         let plugin_count = PluginProvider::default_renku().discover_plugins().len();
         Self {
@@ -85,11 +90,12 @@ impl SpotlightPrefsView {
                 cx.notify();
             }
             _ => {
-                if let Some(ch) = &event.keystroke.key_char {
-                    if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
-                        self.input.insert_str(ch);
-                        cx.notify();
-                    }
+                if let Some(ch) = &event.keystroke.key_char
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                {
+                    self.input.insert_str(ch);
+                    cx.notify();
                 }
             }
         }
@@ -306,6 +312,12 @@ fn main() {
         }
     }
 
+    let _headless_app = if headless_frames.is_some() {
+        renku_window::App::init(PREFS_SIGNATURE).ok()
+    } else {
+        None
+    };
+
     let platform = if let Some(frames) = headless_frames {
         RenkuPlatform::new_headless(frames)
     } else {
@@ -328,7 +340,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            move |_window, cx| cx.new(|cx| SpotlightPrefsView::new(catalog, theme, cx)),
+            move |window, cx| cx.new(|cx| SpotlightPrefsView::new(catalog, theme, window, cx)),
         )
         .detach();
     });

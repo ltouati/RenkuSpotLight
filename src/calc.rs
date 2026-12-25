@@ -137,10 +137,10 @@ pub fn format_number(val: f64) -> String {
     } else {
         let s = format!("{:.4}", val);
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-        if let Some((int_part, frac_part)) = trimmed.split_once('.') {
-            if let Ok(int_val) = int_part.parse::<i64>() {
-                return format!("{}.{}", format_with_commas(int_val), frac_part);
-            }
+        if let Some((int_part, frac_part)) = trimmed.split_once('.')
+            && let Ok(int_val) = int_part.parse::<i64>()
+        {
+            return format!("{}.{}", format_with_commas(int_val), frac_part);
         }
         trimmed.to_string()
     }

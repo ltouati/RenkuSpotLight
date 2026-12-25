@@ -1,0 +1,65 @@
+/*
+ * Copyright 2026, RenkuOS Contributors.
+ * SPDX-License-Identifier: MIT
+ *
+ * Native RAII BQuery + BVolumeRoster live BFS search bridge for RenkuSpotLight.
+ * Every BQuery lives strictly on the stack and is cleared/destroyed on scope
+ * exit, guaranteeing zero leaked kernel query descriptors.
+ */
+
+#include <Entry.h>
+#include <Path.h>
+#include <Query.h>
+#include <Volume.h>
+#include <VolumeRoster.h>
+
+#include <cstdint>
+
+extern "C" {
+
+typedef int32_t (*RenkuBfsHitCallback)(const char* path, void* user_data);
+
+int32_t
+renku_bfs_query_paths(const char* predicate, uint32_t max_hits,
+	RenkuBfsHitCallback cb, void* user_data)
+{
+	if (predicate == nullptr || predicate[0] == '\0' || max_hits == 0
+		|| cb == nullptr) {
+		return 0;
+	}
+
+	BVolumeRoster roster;
+	BVolume volume;
+	uint32_t collected = 0;
+
+	while (collected < max_hits && roster.GetNextVolume(&volume) == B_OK) {
+		if (!volume.KnowsQuery() || !volume.IsPersistent())
+			continue;
+
+		BQuery query;
+		if (query.SetVolume(&volume) != B_OK)
+			continue;
+		if (query.SetPredicate(predicate) != B_OK)
+			continue;
+		if (query.Fetch() != B_OK)
+			continue;
+
+		BEntry entry;
+		BPath path;
+		while (collected < max_hits && query.GetNextEntry(&entry, false) == B_OK) {
+			if (entry.GetPath(&path) != B_OK || path.Path() == nullptr)
+				continue;
+			int32_t keep_going = cb(path.Path(), user_data);
+			collected++;
+			if (keep_going == 0) {
+				query.Clear();
+				return static_cast<int32_t>(collected);
+			}
+		}
+		query.Clear();
+	}
+
+	return static_cast<int32_t>(collected);
+}
+
+} // extern "C"

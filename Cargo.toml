@@ -17,6 +17,7 @@ path = "src/bin/renku-spotlight-prefs.rs"
 gpui = { version = "0.3.0", default-features = false }
 gpui-renku = { git = "https://github.com/ltouati/renku-gpui", branch = "main" }
 renku-kit = { git = "https://github.com/ltouati/renku-gpui", branch = "main" }
+renku-window = { git = "https://github.com/ltouati/renku-gpui", branch = "main" }
 libc = "0.2"
 serde_json = "1"
 

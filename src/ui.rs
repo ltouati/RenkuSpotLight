@@ -42,8 +42,14 @@ impl SpotlightView {
         settings: SpotlightSettings,
         theme: HaikuTheme,
         initial_query: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_window_appearance(window, |this, _win, cx| {
+            this.theme = HaikuTheme::from_system();
+            cx.notify();
+        })
+        .detach();
         let input = TextInputState::new(initial_query);
         let results = engine.search_filtered(input.text(), 15, &settings);
         let focus_handle = cx.focus_handle();
@@ -106,6 +112,21 @@ impl SpotlightView {
                 self.status_feedback = Some(format!("{}: {}", self.catalog.tr("Copied"), val));
             }
             ResultAction::SystemCommand(cmd) => match cmd {
+                "toggle-theme" => {
+                    let next = if self.theme.is_dark() {
+                        HaikuTheme::light()
+                    } else {
+                        HaikuTheme::dark()
+                    };
+                    next.apply_to_system();
+                    self.theme = next;
+                    let label = if self.theme.is_dark() {
+                        "Dark Mode"
+                    } else {
+                        "Light Mode"
+                    };
+                    self.status_feedback = Some(self.catalog.tr(label).to_string());
+                }
                 "open-settings" => {
                     let _ = Command::new("/bin/open")
                         .arg("/boot/system/preferences/Appearance")
@@ -160,12 +181,13 @@ impl SpotlightView {
             }
             "escape" => cx.quit(),
             _ => {
-                if let Some(ch) = &event.keystroke.key_char {
-                    if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
-                        self.input.insert_str(ch);
-                        self.refresh_results();
-                        cx.notify();
-                    }
+                if let Some(ch) = &event.keystroke.key_char
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.alt
+                {
+                    self.input.insert_str(ch);
+                    self.refresh_results();
+                    cx.notify();
                 }
             }
         }

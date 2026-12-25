@@ -21,10 +21,10 @@ pub struct InstanceGuard {
 
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
-        if let Ok(content) = std::fs::read_to_string(&self.pid_path) {
-            if content.trim().parse::<u32>().ok() == Some(self.pid) {
-                let _ = std::fs::remove_file(&self.pid_path);
-            }
+        if let Ok(content) = std::fs::read_to_string(&self.pid_path)
+            && content.trim().parse::<u32>().ok() == Some(self.pid)
+        {
+            let _ = std::fs::remove_file(&self.pid_path);
         }
     }
 }
@@ -40,15 +40,14 @@ fn terminate_process(pid: u32) -> bool {
 }
 
 pub fn toggle_or_acquire(pid_path: &Path, current_pid: u32) -> ToggleOutcome {
-    if let Ok(content) = std::fs::read_to_string(pid_path) {
-        if let Ok(existing_pid) = content.trim().parse::<u32>() {
-            if existing_pid != current_pid && process_alive(existing_pid) {
-                if terminate_process(existing_pid) {
-                    let _ = std::fs::remove_file(pid_path);
-                    return ToggleOutcome::DismissedExisting(existing_pid);
-                }
-            }
-        }
+    if let Ok(content) = std::fs::read_to_string(pid_path)
+        && let Ok(existing_pid) = content.trim().parse::<u32>()
+        && existing_pid != current_pid
+        && process_alive(existing_pid)
+        && terminate_process(existing_pid)
+    {
+        let _ = std::fs::remove_file(pid_path);
+        return ToggleOutcome::DismissedExisting(existing_pid);
     }
 
     let _ = std::fs::write(pid_path, format!("{}\n", current_pid));

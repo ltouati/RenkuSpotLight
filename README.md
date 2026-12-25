@@ -13,9 +13,9 @@ A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in R
   - **Full Pointer & Keyboard Ergonomics:** Single-click a row to select, double-click to open, or click the primary **Open / Copy / Run** and **Reveal in Tracker** buttons, **Clear**, or **Esc Close**.
 - **Pluggable `SearchProvider` Engine:**
   - **Applications:** Scans `/boot/system/apps`, `/boot/system/preferences`, and `/boot/home/config/apps` with case-insensitive exact > prefix > word-boundary > substring > subsequence ranking.
-  - **Files (Live Search):** Queries mounted BFS volumes via `/bin/query` with bounded 8 KiB file previews and unescaped display paths.
+  - **Files (Native Live BFS `BQuery`):** Queries mounted BFS volumes directly through a stack-allocated RAII `BQuery` + `BVolumeRoster` C-ABI bridge (zero leaked query handles, bounded hit cap, and cancellation support) with bounded 8 KiB file previews.
   - **Inline Calculator & Unit Converter:** Pure-Rust recursive-descent arithmetic (`+ - * / ( )`) and unit conversions (`MiB`, `GiB`, `KiB`, `bytes`, `km`/`mi`, `C`/`F`) with comma formatting.
-  - **System Actions:** Light/Dark Mode toggle, System Settings, Lock Screen, Sleep, and Restart.
+  - **System Actions:** Live system-wide Light/Dark Mode toggle (`set_ui_colors` + `B_COLORS_UPDATED` live theme refresh), System Settings, Lock Screen, Sleep, and Restart.
 - **Dedicated Preferences App (`/boot/system/preferences/Spotlight`):**
   - Open **Deskbar → Preferences → Spotlight** (or click **Settings** in the launcher top bar) to add, remove, or reset excluded directories, open the Plugins folder, or register the `Alt+Space` global shortcut.
   - Persists to `/boot/home/config/settings/RenkuSpotLight/settings.conf` with sensible RenkuOS defaults:
@@ -25,6 +25,8 @@ A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in R
     - `/boot/home/Desktop/Trash`
     - `/boot/system/cache`
     - `/boot/system/develop`
+    - `/boot/system/lib`
+    - `/boot/system/packages/administrative`
     - `/boot/system/var`
 - **Single-Instance `Alt+Space` Toggle:**
   - Pressing `Alt+Space` opens Spotlight if closed and dismisses it cleanly if already open (PID guard at `/tmp/renku-spotlight.pid`).

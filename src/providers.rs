@@ -4,13 +4,14 @@
 //! Pluggable Spotlight SearchProvider trait and built-in providers:
 //! ApplicationProvider, BfsQueryProvider, CalculatorProvider, ActionProvider.
 
+use crate::bfs_query;
 use crate::calc;
 use crate::fuzzy::fuzzy_score;
 use crate::plugins::PluginProvider;
 use crate::preview::load_file_preview;
 use crate::settings::SpotlightSettings;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ResultCategory {
@@ -55,6 +56,15 @@ pub struct SearchResult {
 
 pub trait SearchProvider: Send + Sync {
     fn search(&self, query: &str, max_results: usize) -> Vec<SearchResult>;
+
+    fn search_with_settings(
+        &self,
+        query: &str,
+        max_results: usize,
+        _settings: &SpotlightSettings,
+    ) -> Vec<SearchResult> {
+        self.search(query, max_results)
+    }
 }
 
 pub struct ApplicationProvider {
@@ -79,15 +89,15 @@ impl ApplicationProvider {
             if let Ok(rd) = std::fs::read_dir(dir) {
                 for entry in rd.flatten() {
                     let path = entry.path();
-                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                        if !name.starts_with('.') {
-                            entries.push((name.to_string(), path));
-                        }
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                        && !name.starts_with('.')
+                    {
+                        entries.push((name.to_string(), path));
                     }
                 }
             }
         }
-        entries.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        entries.sort_by_key(|a| a.0.to_lowercase());
         entries.dedup_by(|a, b| a.0 == b.0);
         Self { entries }
     }
@@ -204,7 +214,7 @@ impl SearchProvider for ActionProvider {
                 s1.max(s2).map(|score| (score, a))
             })
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        scored.sort_by_key(|a| std::cmp::Reverse(a.0));
 
         scored
             .into_iter()
@@ -224,41 +234,54 @@ impl SearchProvider for ActionProvider {
     }
 }
 
+type BfsQueryBackend = dyn Fn(&str, usize, &AtomicBool) -> Vec<PathBuf> + Send + Sync;
+
 pub struct BfsQueryProvider {
     pub max_query_hits: usize,
+    backend: Box<BfsQueryBackend>,
 }
 
 impl BfsQueryProvider {
     pub fn new(max_query_hits: usize) -> Self {
-        Self { max_query_hits }
+        Self::with_backend(max_query_hits, bfs_query::query_bfs_paths)
     }
 
-    fn sanitize_query_token(query: &str) -> String {
-        query
-            .chars()
-            .filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
-            .collect()
+    pub fn with_backend<F>(max_query_hits: usize, backend: F) -> Self
+    where
+        F: Fn(&str, usize, &AtomicBool) -> Vec<PathBuf> + Send + Sync + 'static,
+    {
+        Self {
+            max_query_hits,
+            backend: Box::new(backend),
+        }
     }
-}
 
-impl SearchProvider for BfsQueryProvider {
-    fn search(&self, query: &str, max_results: usize) -> Vec<SearchResult> {
-        let cleaned = Self::sanitize_query_token(query.trim());
-        if cleaned.len() < 2 || !Path::new("/bin/query").exists() {
+    pub fn search_cancellable(
+        &self,
+        query: &str,
+        max_results: usize,
+        settings: &SpotlightSettings,
+        cancel: &AtomicBool,
+    ) -> Vec<SearchResult> {
+        if cancel.load(Ordering::Relaxed) || max_results == 0 || self.max_query_hits == 0 {
             return Vec::new();
         }
-        let expr = format!("name == *{}*", cleaned);
-        let output = match Command::new("/bin/query").arg(&expr).output() {
-            Ok(o) if o.status.success() => o,
-            _ => return Vec::new(),
+        let Some(predicate) = bfs_query::build_bfs_name_predicate(query) else {
+            return Vec::new();
         };
-        let stdout = String::from_utf8_lossy(&output.stdout);
         let limit = max_results.min(self.max_query_hits);
-        let mut results = Vec::new();
+        // Oversample raw BFS hits (bounded) so excluded system paths do not starve user hits.
+        let raw_cap = limit.saturating_mul(8).min(256);
+        let paths = (self.backend)(&predicate, raw_cap, cancel);
+        let mut results = Vec::with_capacity(limit);
 
-        for line in stdout.lines().take(limit * 2) {
-            let unescaped = line.trim().replace("\\ ", " ");
-            let path = PathBuf::from(unescaped);
+        for path in paths {
+            if cancel.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
+            if settings.is_excluded(&path) {
+                continue;
+            }
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
@@ -282,8 +305,28 @@ impl SearchProvider for BfsQueryProvider {
                 break;
             }
         }
-        results.sort_by(|a, b| b.score.cmp(&a.score));
+        results.sort_by_key(|a| std::cmp::Reverse(a.score));
         results
+    }
+}
+
+impl SearchProvider for BfsQueryProvider {
+    fn search(&self, query: &str, max_results: usize) -> Vec<SearchResult> {
+        let cancel = AtomicBool::new(false);
+        let empty_settings = SpotlightSettings {
+            excluded_dirs: Vec::new(),
+        };
+        self.search_cancellable(query, max_results, &empty_settings, &cancel)
+    }
+
+    fn search_with_settings(
+        &self,
+        query: &str,
+        max_results: usize,
+        settings: &SpotlightSettings,
+    ) -> Vec<SearchResult> {
+        let cancel = AtomicBool::new(false);
+        self.search_cancellable(query, max_results, settings, &cancel)
     }
 }
 
@@ -314,11 +357,11 @@ impl SearchEngine {
     ) -> Vec<SearchResult> {
         let mut all = Vec::new();
         for p in &self.providers {
-            for item in p.search(query, limit_per_provider) {
-                if let Some(ref path) = item.path {
-                    if settings.is_excluded(path) {
-                        continue;
-                    }
+            for item in p.search_with_settings(query, limit_per_provider, settings) {
+                if let Some(ref path) = item.path
+                    && settings.is_excluded(path)
+                {
+                    continue;
                 }
                 all.push(item);
             }
@@ -379,5 +422,41 @@ mod tests {
         let engine = SearchEngine::new(vec![Box::new(apps), Box::new(ActionProvider)]);
         let hits = engine.search("", 4);
         assert!(!hits.is_empty());
+    }
+
+    #[test]
+    fn bfs_query_predicate_bounds_and_cancellation_work() {
+        use std::sync::atomic::AtomicBool;
+        assert_eq!(crate::bfs_query::build_bfs_name_predicate("a"), None);
+        assert_eq!(
+            crate::bfs_query::build_bfs_name_predicate("venus_test\"*"),
+            Some("name == \"*venus_test*\"".to_string())
+        );
+
+        let fake_hits = [
+            PathBuf::from("/boot/system/packages/administrative/venus_state"),
+            PathBuf::from("/boot/system/lib/perl5/venus_internal.pm"),
+            PathBuf::from("/boot/home/docs/venus_spec.md"),
+            PathBuf::from("/boot/home/docs/venus_notes.txt"),
+            PathBuf::from("/boot/home/docs/venus_extra.rs"),
+        ];
+        let cancel = AtomicBool::new(false);
+        let settings = SpotlightSettings::default();
+        let provider = BfsQueryProvider::with_backend(2, move |_pred, limit, _c| {
+            fake_hits.iter().take(limit).cloned().collect()
+        });
+        let results = provider.search_cancellable("venus", 5, &settings, &cancel);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].category, ResultCategory::Files);
+        assert!(results.iter().all(|r| !r.subtitle.starts_with("/boot/system/lib")));
+        assert!(
+            results
+                .iter()
+                .all(|r| !r.subtitle.starts_with("/boot/system/packages/administrative"))
+        );
+
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let cancelled = provider.search_cancellable("venus", 5, &settings, &cancel);
+        assert!(cancelled.is_empty());
     }
 }
