@@ -14,8 +14,8 @@ A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in R
 - **Pluggable `SearchProvider` Engine:**
   - **Applications:** Scans `/boot/system/apps`, `/boot/system/preferences`, and `/boot/home/config/apps` with case-insensitive exact > prefix > word-boundary > substring > subsequence ranking.
   - **Files (Native Live BFS `BQuery`):** Queries mounted BFS volumes directly through a stack-allocated RAII `BQuery` + `BVolumeRoster` C-ABI bridge (zero leaked query handles, bounded hit cap, and cancellation support) with bounded 8 KiB file previews.
-  - **Inline Calculator & Unit Converter:** Pure-Rust recursive-descent arithmetic (`+ - * / ( )`) and unit conversions (`MiB`, `GiB`, `KiB`, `bytes`, `km`/`mi`, `C`/`F`) with comma formatting.
-  - **System Actions:** Live system-wide Light/Dark Mode toggle (`set_ui_colors` + `B_COLORS_UPDATED` live theme refresh), System Settings, Lock Screen, Sleep, and Restart.
+  - **Inline Calculator & Unit Converter:** Pure-Rust recursive-descent arithmetic (`+ - * / ( )`) and unit conversions (`MiB`, `GiB`, `KiB`, `bytes`, `km`/`mi`, `C`/`F`) with comma formatting and native `be_clipboard` copying.
+  - **System Actions:** Toggle Light/Dark Mode (live `set_ui_colors` + `B_COLORS_UPDATED`), Open Terminal, Spotlight Preferences, Open System Settings, Start Screen Saver (`screen_blanker`), Empty Trash, Restart RenkuOS, and Shut Down RenkuOS.
 - **Dedicated Preferences App (`/boot/system/preferences/Spotlight`):**
   - Open **Deskbar → Preferences → Spotlight** (or click **Settings** in the launcher top bar) to add, remove, or reset excluded directories, open the Plugins folder, or register the `Alt+Space` global shortcut.
   - Persists to `/boot/home/config/settings/RenkuSpotLight/settings.conf` with sensible RenkuOS defaults:
@@ -139,9 +139,18 @@ struct HelloPlugin;
 impl CapabilityPlugin for HelloPlugin {
     fn search(&self, query: &str) -> Vec<CapabilityItem> {
         if query.eq_ignore_ascii_case("hello") {
-            vec![CapabilityItem::copy("Hello RenkuOS!", "Custom capability", "Hello RenkuOS!")]
+            vec![CapabilityItem::copy("Hello RenkuOS!", "Copy greeting", "Hello RenkuOS!")]
+        } else if query.eq_ignore_ascii_case("sync") {
+            vec![CapabilityItem::execute("Sync Disks", "Run custom action", "sync-disks")]
         } else {
             Vec::new()
+        }
+    }
+
+    fn execute(&self, action_id: &str) -> Result<String, String> {
+        match action_id {
+            "sync-disks" => Ok("Synced!".to_string()),
+            other => Err(format!("unknown action: {other}")),
         }
     }
 }
@@ -152,7 +161,7 @@ fn main() {
 ```
 
 ### Writing a Script Plugin (Shell / Python / Any Language)
-Any executable accepting `--query <text>` and printing newline-delimited JSON objects works out of the box (see [`sdk/examples/clock_uptime_plugin.sh`](sdk/examples/clock_uptime_plugin.sh)):
+Any executable accepting `--query <text>` (printing newline-delimited JSON objects with `open_path`, `copy_value`, or `execute_action`) and optionally `--execute <action_id>` works out of the box (see [`sdk/examples/clock_uptime_plugin.sh`](sdk/examples/clock_uptime_plugin.sh)):
 
 ```bash
 mkdir -p /boot/home/config/non-packaged/add-ons/RenkuSpotLight

@@ -38,3 +38,10 @@ PLUGINS	Spotlight		EXTENSIONS
 Plugin	Spotlight		Extension
 Light Mode	Spotlight		Mode clair
 Dark Mode	Spotlight		Mode sombre
+Open Terminal	Spotlight		Ouvrir Terminal
+Spotlight Preferences	Spotlight		Preferences Spotlight
+Start Screen Saver	Spotlight		Lancer l'economiseur d'ecran
+Empty Trash	Spotlight		Vider la corbeille
+Shut Down RenkuOS	Spotlight		Eteindre RenkuOS
+Trash emptied	Spotlight		Corbeille videe
+Trash is already empty	Spotlight		La corbeille est deja vide

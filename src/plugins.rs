@@ -62,7 +62,7 @@ fn is_executable_file(path: &Path) -> bool {
     meta.is_file() && (meta.permissions().mode() & 0o111) != 0
 }
 
-pub fn parse_plugin_line(line: &str) -> Option<SearchResult> {
+pub fn parse_plugin_line(line: &str, plugin_path: &Path) -> Option<SearchResult> {
     let val: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     let title = val.get("title")?.as_str()?.to_string();
     if title.is_empty() {
@@ -97,6 +97,11 @@ pub fn parse_plugin_line(line: &str) -> Option<SearchResult> {
         })
         .unwrap_or_default();
 
+    let execute_action = val
+        .get("execute_action")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     let open_path = val
         .get("open_path")
         .and_then(|v| v.as_str())
@@ -106,7 +111,15 @@ pub fn parse_plugin_line(line: &str) -> Option<SearchResult> {
         .and_then(|v| v.as_str())
         .map(String::from);
 
-    let (path, action) = if let Some(p) = open_path {
+    let (path, action) = if let Some(action_id) = execute_action {
+        (
+            None,
+            ResultAction::PluginExecute {
+                plugin: plugin_path.to_path_buf(),
+                action_id,
+            },
+        )
+    } else if let Some(p) = open_path {
         (Some(p.clone()), ResultAction::OpenPath(p))
     } else if let Some(c) = copy_value {
         (None, ResultAction::CopyValue(c))
@@ -127,6 +140,28 @@ pub fn parse_plugin_line(line: &str) -> Option<SearchResult> {
     })
 }
 
+/// Invokes a capability plugin's custom `--execute <action_id>` handler.
+pub fn execute_plugin_action(plugin: &Path, action_id: &str) -> Result<String, String> {
+    if action_id.is_empty() || !is_executable_file(plugin) {
+        return Err("invalid plugin action".to_string());
+    }
+    let output = Command::new(plugin)
+        .arg("--execute")
+        .arg(action_id)
+        .output()
+        .map_err(|e| format!("failed to execute plugin: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.is_empty() {
+            Err(format!("plugin exited with {}", output.status))
+        } else {
+            Err(stderr)
+        }
+    }
+}
+
 impl SearchProvider for PluginProvider {
     fn search(&self, query: &str, max_results: usize) -> Vec<SearchResult> {
         if query.trim().is_empty() || max_results == 0 {
@@ -142,7 +177,7 @@ impl SearchProvider for PluginProvider {
             }
             let stdout = String::from_utf8_lossy(&output.stdout);
             for line in stdout.lines().take(max_results) {
-                if let Some(res) = parse_plugin_line(line) {
+                if let Some(res) = parse_plugin_line(line, &plugin) {
                     results.push(res);
                     if results.len() >= max_results {
                         return results;
@@ -182,6 +217,40 @@ mod tests {
         assert_eq!(hits[0].title, "Pong!");
         assert_eq!(hits[0].category, ResultCategory::Plugins);
         assert_eq!(hits[0].action, ResultAction::CopyValue("pong".to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_and_executes_custom_plugin_action() {
+        let dir = std::env::temp_dir().join("renku_spotlight_plugin_exec_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let script = dir.join("exec_cap.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = \"--query\" ] && [ \"$2\" = \"flush\" ]; then\n  printf '{\"title\":\"Flush Cache\",\"subtitle\":\"Custom Action\",\"execute_action\":\"flush-now\"}\\n'\nelif [ \"$1\" = \"--execute\" ] && [ \"$2\" = \"flush-now\" ]; then\n  printf 'Cache flushed!\\n'\nelse\n  exit 1\nfi\n",
+        )
+        .expect("write plugin");
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).expect("chmod");
+
+        let provider = PluginProvider::from_dirs(vec![dir.clone()]);
+        let hits = provider.search("flush", 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].action,
+            ResultAction::PluginExecute {
+                plugin: script.clone(),
+                action_id: "flush-now".to_string(),
+            }
+        );
+
+        let feedback = execute_plugin_action(&script, "flush-now").expect("execute action");
+        assert_eq!(feedback, "Cache flushed!");
+        assert!(execute_plugin_action(&script, "unknown").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

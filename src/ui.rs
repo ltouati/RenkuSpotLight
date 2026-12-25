@@ -6,9 +6,9 @@
 //! `BBox`, `BSeparatorView`, `HaikuControlLook`, and native HVIF icons).
 
 use gpui::{
-    Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollDelta, ScrollEvent,
-    Styled, Window, div, img, px, rgb,
+    ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollDelta,
+    ScrollEvent, Styled, Window, div, img, px, rgb,
 };
 use renku_kit::{
     B_DARKEN_1_TINT, B_DARKEN_2_TINT, B_DARKEN_3_TINT, B_LIGHTEN_MAX_TINT, ButtonStyle,
@@ -17,8 +17,12 @@ use renku_kit::{
     renku_separator_vertical, renku_text_control_with_state, renku_vertical_scrollbar, tint_color,
 };
 use renku_spotlight::i18n::Catalog;
-use renku_spotlight::providers::{ResultAction, ResultCategory, SearchEngine, SearchResult};
+use renku_spotlight::plugins::execute_plugin_action;
+use renku_spotlight::providers::{
+    ResultAction, ResultCategory, SearchEngine, SearchResult, empty_trash_dir,
+};
 use renku_spotlight::settings::SpotlightSettings;
+use std::path::Path;
 use std::process::Command;
 
 pub struct SpotlightView {
@@ -110,7 +114,21 @@ impl SpotlightView {
                 cx.quit();
             }
             ResultAction::CopyValue(val) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(val.clone()));
                 self.status_feedback = Some(format!("{}: {}", self.catalog.tr("Copied"), val));
+            }
+            ResultAction::PluginExecute { plugin, action_id } => {
+                match execute_plugin_action(&plugin, &action_id) {
+                    Ok(msg) if !msg.is_empty() => {
+                        self.status_feedback = Some(msg);
+                    }
+                    Ok(_) => {
+                        self.status_feedback = Some(self.catalog.tr("Done").to_string());
+                    }
+                    Err(err) => {
+                        self.status_feedback = Some(err);
+                    }
+                }
             }
             ResultAction::SystemCommand(cmd) => match cmd {
                 "toggle-theme" => {
@@ -128,14 +146,49 @@ impl SpotlightView {
                     };
                     self.status_feedback = Some(self.catalog.tr(label).to_string());
                 }
+                "open-terminal" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/apps/Terminal")
+                        .spawn();
+                    cx.quit();
+                }
+                "spotlight-prefs" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/preferences/Spotlight")
+                        .spawn();
+                    cx.quit();
+                }
                 "open-settings" => {
                     let _ = Command::new("/bin/open")
                         .arg("/boot/system/preferences/Appearance")
                         .spawn();
                     cx.quit();
                 }
+                "screensaver" => {
+                    let _ = Command::new("/boot/system/bin/screen_blanker").spawn();
+                    cx.quit();
+                }
+                "empty-trash" => match empty_trash_dir(Path::new("/boot/home/Desktop/Trash")) {
+                    Ok(0) => {
+                        self.status_feedback =
+                            Some(self.catalog.tr("Trash is already empty").to_string());
+                    }
+                    Ok(n) => {
+                        self.status_feedback = Some(format!(
+                            "{} ({n})",
+                            self.catalog.tr("Trash emptied")
+                        ));
+                    }
+                    Err(err) => {
+                        self.status_feedback = Some(err);
+                    }
+                },
                 "reboot" => {
                     let _ = Command::new("/bin/shutdown").arg("-r").spawn();
+                    cx.quit();
+                }
+                "shutdown" => {
+                    let _ = Command::new("/bin/shutdown").spawn();
                     cx.quit();
                 }
                 _ => {
@@ -493,7 +546,9 @@ impl SpotlightView {
         let primary_label = match selected.action {
             ResultAction::OpenPath(_) => self.catalog.tr("Open").to_string(),
             ResultAction::CopyValue(_) => self.catalog.tr("Copy").to_string(),
-            ResultAction::SystemCommand(_) => self.catalog.tr("Run").to_string(),
+            ResultAction::SystemCommand(_) | ResultAction::PluginExecute { .. } => {
+                self.catalog.tr("Run").to_string()
+            }
         };
         let has_path = matches!(selected.action, ResultAction::OpenPath(_));
 

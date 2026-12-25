@@ -38,3 +38,10 @@ PLUGINS	Spotlight		COMPLEMENTOS
 Plugin	Spotlight		Complemento
 Light Mode	Spotlight		Modo claro
 Dark Mode	Spotlight		Modo oscuro
+Open Terminal	Spotlight		Abrir Terminal
+Spotlight Preferences	Spotlight		Preferencias de Spotlight
+Start Screen Saver	Spotlight		Iniciar salvapantallas
+Empty Trash	Spotlight		Vaciar papelera
+Shut Down RenkuOS	Spotlight		Apagar RenkuOS
+Trash emptied	Spotlight		Papelera vaciada
+Trash is already empty	Spotlight		La papelera ya esta vacia

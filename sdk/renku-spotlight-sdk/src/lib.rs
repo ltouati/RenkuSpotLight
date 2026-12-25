@@ -36,10 +36,15 @@ pub struct CapabilityItem {
     pub detail_lines: Vec<String>,
     pub open_path: Option<String>,
     pub copy_value: Option<String>,
+    pub execute_action: Option<String>,
 }
 
 impl CapabilityItem {
-    pub fn open_path(title: impl Into<String>, subtitle: impl Into<String>, path: impl Into<String>) -> Self {
+    pub fn open_path(
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        path: impl Into<String>,
+    ) -> Self {
         Self {
             title: title.into(),
             subtitle: subtitle.into(),
@@ -48,10 +53,15 @@ impl CapabilityItem {
             detail_lines: Vec::new(),
             open_path: Some(path.into()),
             copy_value: None,
+            execute_action: None,
         }
     }
 
-    pub fn copy(title: impl Into<String>, subtitle: impl Into<String>, value: impl Into<String>) -> Self {
+    pub fn copy(
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
         Self {
             title: title.into(),
             subtitle: subtitle.into(),
@@ -60,6 +70,24 @@ impl CapabilityItem {
             detail_lines: Vec::new(),
             open_path: None,
             copy_value: Some(value.into()),
+            execute_action: None,
+        }
+    }
+
+    pub fn execute(
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        action_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            score: 7500,
+            badges: vec!["Plugin".to_string()],
+            detail_lines: Vec::new(),
+            open_path: None,
+            copy_value: None,
+            execute_action: Some(action_id.into()),
         }
     }
 
@@ -89,6 +117,9 @@ impl CapabilityItem {
         if let Some(ref c) = self.copy_value {
             out.push_str(&format!(",\"copy_value\":{}", json_str(c)));
         }
+        if let Some(ref act) = self.execute_action {
+            out.push_str(&format!(",\"execute_action\":{}", json_str(act)));
+        }
         out.push('}');
         out
     }
@@ -96,21 +127,59 @@ impl CapabilityItem {
 
 pub trait CapabilityPlugin {
     fn search(&self, query: &str) -> Vec<CapabilityItem>;
+
+    /// Executes a custom `action_id` returned via `CapabilityItem::execute(...)`.
+    /// Returns optional status feedback shown in Spotlight's preview banner.
+    fn execute(&self, action_id: &str) -> Result<String, String> {
+        Err(format!("unsupported action: {action_id}"))
+    }
+}
+
+/// Dispatches CLI arguments (`--query <text>` or `--execute <action_id>`)
+/// against `plugin` and returns output lines or an error message.
+pub fn dispatch_plugin<P: CapabilityPlugin>(
+    plugin: &P,
+    args: &[String],
+) -> Result<Vec<String>, String> {
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--execute" && i + 1 < args.len() {
+            let msg = plugin.execute(&args[i + 1])?;
+            return Ok(if msg.is_empty() {
+                Vec::new()
+            } else {
+                vec![msg]
+            });
+        }
+        if args[i] == "--query" && i + 1 < args.len() {
+            let lines = plugin
+                .search(&args[i + 1])
+                .into_iter()
+                .map(|item| item.to_json_line())
+                .collect();
+            return Ok(lines);
+        }
+        i += 1;
+    }
+    Ok(plugin
+        .search("")
+        .into_iter()
+        .map(|item| item.to_json_line())
+        .collect())
 }
 
 pub fn run_plugin<P: CapabilityPlugin>(plugin: P) {
     let args: Vec<String> = std::env::args().collect();
-    let mut query = String::new();
-    let mut i = 1;
-    while i < args.len() {
-        if args[i] == "--query" && i + 1 < args.len() {
-            query = args[i + 1].clone();
-            break;
+    match dispatch_plugin(&plugin, &args) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
         }
-        i += 1;
-    }
-    for item in plugin.search(&query) {
-        println!("{}", item.to_json_line());
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -130,4 +199,59 @@ fn json_str(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestPlugin;
+
+    impl CapabilityPlugin for TestPlugin {
+        fn search(&self, query: &str) -> Vec<CapabilityItem> {
+            if query == "greet" {
+                vec![CapabilityItem::execute(
+                    "Greet",
+                    "Run custom action",
+                    "say-hi",
+                )]
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn execute(&self, action_id: &str) -> Result<String, String> {
+            match action_id {
+                "say-hi" => Ok("Hello from plugin!".to_string()),
+                other => Err(format!("unknown action: {other}")),
+            }
+        }
+    }
+
+    #[test]
+    fn serializes_execute_action_and_dispatches_plugin_commands() {
+        let item = CapabilityItem::execute("Greet", "Run custom action", "say-hi");
+        let json = item.to_json_line();
+        assert!(json.contains("\"execute_action\":\"say-hi\""));
+
+        let out = dispatch_plugin(
+            &TestPlugin,
+            &["plugin".into(), "--execute".into(), "say-hi".into()],
+        );
+        assert_eq!(out, Ok(vec!["Hello from plugin!".to_string()]));
+
+        let err = dispatch_plugin(
+            &TestPlugin,
+            &["plugin".into(), "--execute".into(), "bad".into()],
+        );
+        assert!(err.is_err());
+
+        let hits = dispatch_plugin(
+            &TestPlugin,
+            &["plugin".into(), "--query".into(), "greet".into()],
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].contains("\"execute_action\":\"say-hi\""));
+    }
 }

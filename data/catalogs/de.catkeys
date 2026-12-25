@@ -38,3 +38,10 @@ PLUGINS	Spotlight		ERWEITERUNGEN
 Plugin	Spotlight		Erweiterung
 Light Mode	Spotlight		Heller Modus
 Dark Mode	Spotlight		Dunkler Modus
+Open Terminal	Spotlight		Terminal oeffnen
+Spotlight Preferences	Spotlight		Spotlight-Einstellungen
+Start Screen Saver	Spotlight		Bildschirmschoner starten
+Empty Trash	Spotlight		Papierkorb leeren
+Shut Down RenkuOS	Spotlight		RenkuOS herunterfahren
+Trash emptied	Spotlight		Papierkorb geleert
+Trash is already empty	Spotlight		Der Papierkorb ist bereits leer

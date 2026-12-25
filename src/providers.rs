@@ -10,7 +10,7 @@ use crate::fuzzy::fuzzy_score;
 use crate::plugins::PluginProvider;
 use crate::preview::load_file_preview;
 use crate::settings::SpotlightSettings;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -39,6 +39,7 @@ pub enum ResultAction {
     OpenPath(PathBuf),
     CopyValue(String),
     SystemCommand(&'static str),
+    PluginExecute { plugin: PathBuf, action_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,22 +178,34 @@ const BUILTIN_ACTIONS: &[BuiltinAction] = &[
         command: "toggle-theme",
     },
     BuiltinAction {
+        title: "Open Terminal",
+        subtitle: "System · Launch a new Terminal window",
+        keywords: "terminal shell console bash cli",
+        command: "open-terminal",
+    },
+    BuiltinAction {
+        title: "Spotlight Preferences",
+        subtitle: "Preferences · Excluded directories, plugins, shortcut",
+        keywords: "spotlight preferences excluded plugins shortcut settings",
+        command: "spotlight-prefs",
+    },
+    BuiltinAction {
         title: "Open System Settings",
         subtitle: "Preferences · Appearance, Display, Network",
-        keywords: "settings preferences config system",
+        keywords: "settings preferences config system appearance",
         command: "open-settings",
     },
     BuiltinAction {
-        title: "Lock Screen",
-        subtitle: "Session · Lock current RenkuOS session",
-        keywords: "lock screen security sleep",
-        command: "lock-screen",
+        title: "Start Screen Saver",
+        subtitle: "Session · Activate screen blanker / lock",
+        keywords: "screensaver screen saver blanker lock",
+        command: "screensaver",
     },
     BuiltinAction {
-        title: "Sleep System",
-        subtitle: "Power · Suspend to RAM (S3)",
-        keywords: "sleep suspend power",
-        command: "sleep",
+        title: "Empty Trash",
+        subtitle: "Files · Permanently delete items in Trash",
+        keywords: "empty trash delete clean bin",
+        command: "empty-trash",
     },
     BuiltinAction {
         title: "Restart RenkuOS",
@@ -200,7 +213,40 @@ const BUILTIN_ACTIONS: &[BuiltinAction] = &[
         keywords: "restart reboot power",
         command: "reboot",
     },
+    BuiltinAction {
+        title: "Shut Down RenkuOS",
+        subtitle: "Power · Power off system cleanly",
+        keywords: "shutdown shut down power off halt",
+        command: "shutdown",
+    },
 ];
+
+/// Safely removes all direct entries inside `trash_dir` without following
+/// symlinks outside Trash. Returns the count of removed top-level entries.
+pub fn empty_trash_dir(trash_dir: &Path) -> Result<usize, String> {
+    if !trash_dir.exists() {
+        return Ok(0);
+    }
+    let rd = std::fs::read_dir(trash_dir)
+        .map_err(|e| format!("failed to read Trash directory: {e}"))?;
+    let mut removed = 0usize;
+    for entry in rd {
+        let entry = entry.map_err(|e| format!("failed to inspect Trash entry: {e}"))?;
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("failed to stat Trash entry: {e}"))?;
+        if file_type.is_symlink() || !file_type.is_dir() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("failed to remove {}: {e}", path.display()))?;
+        } else {
+            std::fs::remove_dir_all(&path)
+                .map_err(|e| format!("failed to remove {}: {e}", path.display()))?;
+        }
+        removed += 1;
+    }
+    Ok(removed)
+}
 
 pub struct ActionProvider;
 
@@ -458,5 +504,52 @@ mod tests {
         cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         let cancelled = provider.search_cancellable("venus", 5, &settings, &cancel);
         assert!(cancelled.is_empty());
+    }
+
+    #[test]
+    fn actions_exclude_lock_and_sleep_and_include_working_system_actions() {
+        let actions = ActionProvider;
+        let all = actions.search("", 20);
+        assert!(!all.iter().any(|r| matches!(r.action, ResultAction::SystemCommand("lock-screen" | "sleep"))));
+        for cmd in [
+            "toggle-theme",
+            "open-terminal",
+            "spotlight-prefs",
+            "open-settings",
+            "screensaver",
+            "empty-trash",
+            "reboot",
+            "shutdown",
+        ] {
+            assert!(
+                all.iter().any(|r| r.action == ResultAction::SystemCommand(cmd)),
+                "missing expected system action `{cmd}`"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_trash_dir_removes_files_dirs_and_symlinks_without_following_targets() {
+        let base = std::env::temp_dir().join("renku_spotlight_trash_test");
+        let _ = std::fs::remove_dir_all(&base);
+        let trash = base.join("Trash");
+        let outside = base.join("keep_me.txt");
+        std::fs::create_dir_all(trash.join("nested")).unwrap();
+        std::fs::write(trash.join("a.txt"), "x").unwrap();
+        std::fs::write(trash.join("nested/b.txt"), "y").unwrap();
+        std::fs::write(&outside, "important").unwrap();
+        std::os::unix::fs::symlink(&outside, trash.join("link_to_outside")).unwrap();
+
+        let removed = empty_trash_dir(&trash).expect("empty trash");
+        assert_eq!(removed, 3);
+        assert!(trash.exists());
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+        // Symlink target outside Trash must remain intact!
+        assert!(outside.exists());
+
+        let removed_again = empty_trash_dir(&trash).expect("empty already-empty trash");
+        assert_eq!(removed_again, 0);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
