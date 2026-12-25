@@ -6,11 +6,13 @@
 
 use crate::bfs_query;
 use crate::calc;
+use crate::devtools::DevToolsProvider;
 use crate::fuzzy::fuzzy_score;
 use crate::plugins::PluginProvider;
 use crate::preview::load_file_preview;
 use crate::settings::SpotlightSettings;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,6 +42,8 @@ pub enum ResultAction {
     CopyValue(String),
     SystemCommand(&'static str),
     PluginExecute { plugin: PathBuf, action_id: String },
+    ShellCommand(String),
+    OpenUrl(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +53,7 @@ pub struct SearchResult {
     pub category: ResultCategory,
     pub score: u32,
     pub path: Option<PathBuf>,
+    pub preview_swatch: Option<u32>,
     pub detail_heading: String,
     pub detail_lines: Vec<String>,
     pub badges: Vec<String>,
@@ -129,6 +134,7 @@ impl SearchProvider for ApplicationProvider {
                     category: ResultCategory::Applications,
                     score,
                     path: Some(path.clone()),
+                    preview_swatch: None,
                     detail_heading: name.clone(),
                     detail_lines: Vec::new(),
                     badges: vec![kind.to_string()],
@@ -153,6 +159,7 @@ impl SearchProvider for CalculatorProvider {
                 category: ResultCategory::Calculator,
                 score: 20_000,
                 path: None,
+                preview_swatch: None,
                 detail_heading: res.formatted.clone(),
                 detail_lines: vec![format!("= {}", res.expression)],
                 badges: vec!["Calculator".to_string()],
@@ -171,11 +178,73 @@ struct BuiltinAction {
 }
 
 const BUILTIN_ACTIONS: &[BuiltinAction] = &[
+    // Everyday Desktop & Capture
+    BuiltinAction {
+        title: "Take Screenshot",
+        subtitle: "Capture · Open Screenshot utility",
+        keywords: "screenshot capture snap screen image",
+        command: "screenshot",
+    },
+    BuiltinAction {
+        title: "Screenshot in 3s",
+        subtitle: "Capture · Silent delayed screenshot (3 seconds)",
+        keywords: "screenshot delay timer 3s capture",
+        command: "screenshot-delay",
+    },
+    BuiltinAction {
+        title: "Open Home Folder",
+        subtitle: "Folder · Open /boot/home in Tracker",
+        keywords: "home folder directory tracker files",
+        command: "open-home",
+    },
+    BuiltinAction {
+        title: "Open Desktop",
+        subtitle: "Folder · Open /boot/home/Desktop in Tracker",
+        keywords: "desktop folder directory tracker",
+        command: "open-desktop",
+    },
+    BuiltinAction {
+        title: "Open Trash",
+        subtitle: "Folder · Open /boot/home/Desktop/Trash in Tracker",
+        keywords: "trash bin folder deleted tracker",
+        command: "open-trash",
+    },
+    BuiltinAction {
+        title: "Empty Trash",
+        subtitle: "Files · Permanently delete items in Trash",
+        keywords: "empty trash delete clean bin",
+        command: "empty-trash",
+    },
+    // System, Connectivity & Maintenance
     BuiltinAction {
         title: "Toggle Light / Dark Mode",
         subtitle: "Appearance · Switch semantic theme",
         keywords: "dark light theme appearance color",
         command: "toggle-theme",
+    },
+    BuiltinAction {
+        title: "Copy Local IP Address",
+        subtitle: "Network · Copy active IPv4 address to clipboard",
+        keywords: "ip address ipv4 network wifi ethernet ifconfig copy",
+        command: "copy-ip",
+    },
+    BuiltinAction {
+        title: "Check System Updates",
+        subtitle: "Packages · Run pkgman full-sync in Terminal",
+        keywords: "update upgrade pkgman sync packages system",
+        command: "pkgman-sync",
+    },
+    BuiltinAction {
+        title: "Open HaikuDepot",
+        subtitle: "Packages · Browse and install RenkuOS software",
+        keywords: "haikudepot packages software store install",
+        command: "open-haikudepot",
+    },
+    BuiltinAction {
+        title: "Open Activity Monitor",
+        subtitle: "System · Inspect CPU, memory, and disk usage",
+        keywords: "activity monitor cpu memory ram performance stats",
+        command: "open-activity-monitor",
     },
     BuiltinAction {
         title: "Open Terminal",
@@ -184,16 +253,16 @@ const BUILTIN_ACTIONS: &[BuiltinAction] = &[
         command: "open-terminal",
     },
     BuiltinAction {
-        title: "Spotlight Preferences",
-        subtitle: "Preferences · Excluded directories, plugins, shortcut",
-        keywords: "spotlight preferences excluded plugins shortcut settings",
-        command: "spotlight-prefs",
+        title: "Restart Tracker",
+        subtitle: "Desktop · Quit and relaunch Tracker cleanly",
+        keywords: "restart tracker desktop reload files",
+        command: "restart-tracker",
     },
     BuiltinAction {
-        title: "Open System Settings",
-        subtitle: "Preferences · Appearance, Display, Network",
-        keywords: "settings preferences config system appearance",
-        command: "open-settings",
+        title: "Restart Deskbar",
+        subtitle: "Desktop · Quit and relaunch Deskbar cleanly",
+        keywords: "restart deskbar taskbar panel reload",
+        command: "restart-deskbar",
     },
     BuiltinAction {
         title: "Start Screen Saver",
@@ -201,12 +270,50 @@ const BUILTIN_ACTIONS: &[BuiltinAction] = &[
         keywords: "screensaver screen saver blanker lock",
         command: "screensaver",
     },
+    // Direct Settings Shortcuts
     BuiltinAction {
-        title: "Empty Trash",
-        subtitle: "Files · Permanently delete items in Trash",
-        keywords: "empty trash delete clean bin",
-        command: "empty-trash",
+        title: "Spotlight Preferences",
+        subtitle: "Preferences · Excluded directories, plugins, shortcut",
+        keywords: "spotlight preferences excluded plugins shortcut settings",
+        command: "spotlight-prefs",
     },
+    BuiltinAction {
+        title: "Open System Settings",
+        subtitle: "Preferences · Appearance, Colors, Fonts, Compositor",
+        keywords: "settings preferences config system appearance",
+        command: "open-settings",
+    },
+    BuiltinAction {
+        title: "Network / Wi-Fi Settings",
+        subtitle: "Preferences · Configure Wi-Fi, Ethernet, and DNS",
+        keywords: "network wifi wireless ethernet dns settings preferences",
+        command: "prefs-network",
+    },
+    BuiltinAction {
+        title: "Display & Resolution Settings",
+        subtitle: "Preferences · Monitor resolution and refresh rate",
+        keywords: "display screen monitor resolution hidpi settings preferences",
+        command: "prefs-screen",
+    },
+    BuiltinAction {
+        title: "Sound Settings",
+        subtitle: "Preferences · Audio output volume and alerts",
+        keywords: "sound audio volume speaker mute settings preferences",
+        command: "prefs-sounds",
+    },
+    BuiltinAction {
+        title: "Bluetooth Settings",
+        subtitle: "Preferences · Pair and manage Bluetooth devices",
+        keywords: "bluetooth wireless audio devices settings preferences",
+        command: "prefs-bluetooth",
+    },
+    BuiltinAction {
+        title: "Keyboard Shortcuts",
+        subtitle: "Preferences · Manage global hotkeys and bindings",
+        keywords: "shortcuts keyboard hotkeys keybindings settings preferences",
+        command: "prefs-shortcuts",
+    },
+    // Power
     BuiltinAction {
         title: "Restart RenkuOS",
         subtitle: "Power · Reboot system cleanly",
@@ -220,6 +327,45 @@ const BUILTIN_ACTIONS: &[BuiltinAction] = &[
         command: "shutdown",
     },
 ];
+
+/// Parses the first non-loopback IPv4 address from Haiku/RenkuOS `ifconfig` output.
+pub fn parse_local_ipv4(ifconfig_output: &str) -> Option<String> {
+    for line in ifconfig_output.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("inet addr:")
+            .or_else(|| trimmed.strip_prefix("inet "))
+        else {
+            continue;
+        };
+        let Some(candidate) = rest
+            .trim()
+            .split(|c: char| c == ',' || c.is_whitespace() || c == '/')
+            .next()
+            .map(str::trim)
+        else {
+            continue;
+        };
+        if candidate.is_empty() || candidate.starts_with("127.") {
+            continue;
+        }
+        let octets: Vec<&str> = candidate.split('.').collect();
+        if octets.len() == 4 && octets.iter().all(|o| o.parse::<u8>().is_ok()) {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+/// Queries the active non-loopback IPv4 address via `/boot/system/bin/ifconfig`.
+pub fn query_local_ipv4() -> Option<String> {
+    let output = Command::new("/boot/system/bin/ifconfig").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_local_ipv4(&stdout)
+}
 
 /// Safely removes all direct entries inside `trash_dir` without following
 /// symlinks outside Trash. Returns the count of removed top-level entries.
@@ -271,6 +417,7 @@ impl SearchProvider for ActionProvider {
                 category: ResultCategory::Actions,
                 score,
                 path: None,
+                preview_swatch: None,
                 detail_heading: a.title.to_string(),
                 detail_lines: vec![a.subtitle.to_string()],
                 badges: vec!["System".to_string()],
@@ -342,6 +489,7 @@ impl BfsQueryProvider {
                 category: ResultCategory::Files,
                 score,
                 path: Some(path.clone()),
+                preview_swatch: None,
                 detail_heading: name.to_string(),
                 detail_lines,
                 badges,
@@ -387,6 +535,7 @@ impl SearchEngine {
 
     pub fn default_renku() -> Self {
         Self::new(vec![
+            Box::new(DevToolsProvider),
             Box::new(CalculatorProvider),
             Box::new(ApplicationProvider::scan_system_dirs()),
             Box::new(BfsQueryProvider::new(20)),
@@ -509,15 +658,31 @@ mod tests {
     #[test]
     fn actions_exclude_lock_and_sleep_and_include_working_system_actions() {
         let actions = ActionProvider;
-        let all = actions.search("", 20);
+        let all = actions.search("", 50);
         assert!(!all.iter().any(|r| matches!(r.action, ResultAction::SystemCommand("lock-screen" | "sleep"))));
         for cmd in [
+            "screenshot",
+            "screenshot-delay",
+            "open-home",
+            "open-desktop",
+            "open-trash",
+            "empty-trash",
             "toggle-theme",
+            "copy-ip",
+            "pkgman-sync",
+            "open-haikudepot",
+            "open-activity-monitor",
             "open-terminal",
+            "restart-tracker",
+            "restart-deskbar",
+            "screensaver",
             "spotlight-prefs",
             "open-settings",
-            "screensaver",
-            "empty-trash",
+            "prefs-network",
+            "prefs-screen",
+            "prefs-sounds",
+            "prefs-bluetooth",
+            "prefs-shortcuts",
             "reboot",
             "shutdown",
         ] {
@@ -526,6 +691,15 @@ mod tests {
                 "missing expected system action `{cmd}`"
             );
         }
+
+        let sample_ifconfig = "\
+loop\tHardware type: Local Loopback
+\tinet addr: 127.0.0.1, Mask: 255.0.0.0
+/dev/net/b43ac/0
+\tinet addr: 192.168.86.33, Bcast: 192.168.86.255, Mask: 255.255.255.0
+";
+        assert_eq!(parse_local_ipv4(sample_ifconfig).as_deref(), Some("192.168.86.33"));
+        assert_eq!(parse_local_ipv4("inet addr: 127.0.0.1, Mask: 255.0.0.0\n"), None);
     }
 
     #[test]

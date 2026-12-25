@@ -39,6 +39,7 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 mkdir -p "$STAGE_DIR/apps"
 mkdir -p "$STAGE_DIR/bin"
 mkdir -p "$STAGE_DIR/preferences"
+mkdir -p "$STAGE_DIR/add-ons/RenkuSpotLight"
 mkdir -p "$STAGE_DIR/data/deskbar/menu/Applications"
 mkdir -p "$STAGE_DIR/data/deskbar/menu/Preferences"
 mkdir -p "$STAGE_DIR/data/licenses"
@@ -76,6 +77,13 @@ cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/data/licenses/MIT"
 
 cp "$ROOT_DIR"/data/catalogs/*.catkeys \
   "$STAGE_DIR/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight/"
+
+for plugin in "$ROOT_DIR"/sdk/examples/*.sh; do
+  if [[ -f "$plugin" ]]; then
+    cp "$plugin" "$STAGE_DIR/add-ons/RenkuSpotLight/"
+    chmod 0755 "$STAGE_DIR/add-ons/RenkuSpotLight/$(basename "$plugin")"
+  fi
+done
 
 sed "s/@VERSION@/$VERSION/g" "$ROOT_DIR/packaging/PackageInfo.in" > "$STAGE_DIR/.PackageInfo"
 

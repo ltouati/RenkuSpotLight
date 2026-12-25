@@ -5,6 +5,7 @@
 
 pub mod bfs_query;
 pub mod calc;
+pub mod devtools;
 pub mod fuzzy;
 pub mod i18n;
 pub mod instance;

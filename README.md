@@ -14,8 +14,15 @@ A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in R
 - **Pluggable `SearchProvider` Engine:**
   - **Applications:** Scans `/boot/system/apps`, `/boot/system/preferences`, and `/boot/home/config/apps` with case-insensitive exact > prefix > word-boundary > substring > subsequence ranking.
   - **Files (Native Live BFS `BQuery`):** Queries mounted BFS volumes directly through a stack-allocated RAII `BQuery` + `BVolumeRoster` C-ABI bridge (zero leaked query handles, bounded hit cap, and cancellation support) with bounded 8 KiB file previews.
+  - **Developer & Productivity Tools (Pure Rust, zero latency):**
+    - **Color Swatch & Converter:** `#336698`, `#f0a`, or `rgb(51, 102, 152)` — live beveled color swatch in the preview pane + copy Hex / CSS / Haiku `rgb_color`.
+    - **Base Converter:** `0xff`, `0b101010`, `0o755`, `255 to hex`, `42 to bin`.
+    - **UUIDv4 & Timestamp / Epoch:** `uuid`, `now`, `epoch`, `iso`, or paste any Unix timestamp (`1766677200`) to convert to UTC ISO-8601.
+    - **Quick Terminal Command:** `> <cmd>` executes in a new Terminal window.
+    - **Web / GitHub / Haiku Docs Search:** `web <query>`, `gh <query>`, `haiku <query>` opens directly in WebPositive.
   - **Inline Calculator & Unit Converter:** Pure-Rust recursive-descent arithmetic (`+ - * / ( )`) and unit conversions (`MiB`, `GiB`, `KiB`, `bytes`, `km`/`mi`, `C`/`F`) with comma formatting and native `be_clipboard` copying.
-  - **System Actions:** Toggle Light/Dark Mode (live `set_ui_colors` + `B_COLORS_UPDATED`), Open Terminal, Spotlight Preferences, Open System Settings, Start Screen Saver (`screen_blanker`), Empty Trash, Restart RenkuOS, and Shut Down RenkuOS.
+  - **System, Desktop & Settings Actions:** Take Screenshot / Screenshot in 3s, Open Home / Desktop / Trash, Empty Trash, Toggle Light/Dark Mode, Copy Local IP Address, Check System Updates (`pkgman full-sync`), HaikuDepot, Activity Monitor, Open Terminal, Restart Tracker / Deskbar, Start Screen Saver, Direct Settings shortcuts (Network, Display, Sound, Bluetooth, Shortcuts, Appearance, Spotlight), Restart, and Shut Down.
+  - **Bundled Runtime SDK Plugins (`/boot/system/add-ons/RenkuSpotLight/`):** Clock/Uptime/Sync (`clock_uptime_plugin.sh`), Process Terminator (`kill <name>` via `kill_process_plugin.sh`), and Recent Files & Tracker Bookmarks (`recent` / `bookmarks` via `recent_files_plugin.sh`).
 - **Dedicated Preferences App (`/boot/system/preferences/Spotlight`):**
   - Open **Deskbar → Preferences → Spotlight** (or click **Settings** in the launcher top bar) to add, remove, or reset excluded directories, open the Plugins folder, or register the `Alt+Space` global shortcut.
   - Persists to `/boot/home/config/settings/RenkuSpotLight/settings.conf` with sensible RenkuOS defaults:

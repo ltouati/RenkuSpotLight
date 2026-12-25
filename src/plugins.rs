@@ -133,6 +133,7 @@ pub fn parse_plugin_line(line: &str, plugin_path: &Path) -> Option<SearchResult>
         category: ResultCategory::Plugins,
         score,
         path,
+        preview_swatch: None,
         detail_heading: title,
         detail_lines,
         badges,

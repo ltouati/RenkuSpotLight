@@ -19,7 +19,7 @@ use renku_kit::{
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::plugins::execute_plugin_action;
 use renku_spotlight::providers::{
-    ResultAction, ResultCategory, SearchEngine, SearchResult, empty_trash_dir,
+    ResultAction, ResultCategory, SearchEngine, SearchResult, empty_trash_dir, query_local_ipv4,
 };
 use renku_spotlight::settings::SpotlightSettings;
 use std::path::Path;
@@ -130,6 +130,24 @@ impl SpotlightView {
                     }
                 }
             }
+            ResultAction::ShellCommand(cmd) => {
+                let _ = Command::new("/boot/system/apps/Terminal")
+                    .args([
+                        "/bin/sh",
+                        "-c",
+                        "sh -c \"$1\"; printf '\\n[Press Enter to close]'; read _",
+                        "_",
+                        &cmd,
+                    ])
+                    .spawn();
+                cx.quit();
+            }
+            ResultAction::OpenUrl(url) => {
+                let _ = Command::new("/boot/system/apps/WebPositive")
+                    .arg(&url)
+                    .spawn();
+                cx.quit();
+            }
             ResultAction::SystemCommand(cmd) => match cmd {
                 "toggle-theme" => {
                     let next = if self.theme.is_dark() {
@@ -146,9 +164,79 @@ impl SpotlightView {
                     };
                     self.status_feedback = Some(self.catalog.tr(label).to_string());
                 }
+                "screenshot" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/apps/Screenshot")
+                        .spawn();
+                    cx.quit();
+                }
+                "screenshot-delay" => {
+                    let _ = Command::new("/boot/system/bin/screenshot")
+                        .args(["-d", "3", "-s"])
+                        .spawn();
+                    cx.quit();
+                }
+                "open-home" => {
+                    let _ = Command::new("/bin/open").arg("/boot/home").spawn();
+                    cx.quit();
+                }
+                "open-desktop" => {
+                    let _ = Command::new("/bin/open").arg("/boot/home/Desktop").spawn();
+                    cx.quit();
+                }
+                "open-trash" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/home/Desktop/Trash")
+                        .spawn();
+                    cx.quit();
+                }
+                "copy-ip" => match query_local_ipv4() {
+                    Some(ip) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(ip.clone()));
+                        self.status_feedback = Some(format!("{}: {ip}", self.catalog.tr("Copied")));
+                    }
+                    None => {
+                        self.status_feedback =
+                            Some(self.catalog.tr("No active IPv4 address found").to_string());
+                    }
+                },
+                "pkgman-sync" => {
+                    let _ = Command::new("/boot/system/apps/Terminal")
+                        .args([
+                            "/bin/sh",
+                            "-c",
+                            "pkgman full-sync; printf '\\n[Press Enter to close]'; read _",
+                        ])
+                        .spawn();
+                    cx.quit();
+                }
+                "open-haikudepot" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/apps/HaikuDepot")
+                        .spawn();
+                    cx.quit();
+                }
+                "open-activity-monitor" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/apps/ActivityMonitor")
+                        .spawn();
+                    cx.quit();
+                }
                 "open-terminal" => {
                     let _ = Command::new("/bin/open")
                         .arg("/boot/system/apps/Terminal")
+                        .spawn();
+                    cx.quit();
+                }
+                "restart-tracker" => {
+                    let _ = Command::new("/bin/sh")
+                        .args(["-c", "/boot/system/bin/hey Tracker quit >/dev/null 2>&1; sleep 1; /boot/system/Tracker &"])
+                        .spawn();
+                    cx.quit();
+                }
+                "restart-deskbar" => {
+                    let _ = Command::new("/bin/sh")
+                        .args(["-c", "/boot/system/bin/hey Deskbar quit >/dev/null 2>&1; sleep 1; /boot/system/Deskbar &"])
                         .spawn();
                     cx.quit();
                 }
@@ -161,6 +249,36 @@ impl SpotlightView {
                 "open-settings" => {
                     let _ = Command::new("/bin/open")
                         .arg("/boot/system/preferences/Appearance")
+                        .spawn();
+                    cx.quit();
+                }
+                "prefs-network" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/preferences/Network")
+                        .spawn();
+                    cx.quit();
+                }
+                "prefs-screen" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/preferences/Screen")
+                        .spawn();
+                    cx.quit();
+                }
+                "prefs-sounds" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/preferences/Sounds")
+                        .spawn();
+                    cx.quit();
+                }
+                "prefs-bluetooth" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/preferences/Bluetooth")
+                        .spawn();
+                    cx.quit();
+                }
+                "prefs-shortcuts" => {
+                    let _ = Command::new("/bin/open")
+                        .arg("/boot/system/preferences/Shortcuts")
                         .spawn();
                     cx.quit();
                 }
@@ -387,7 +505,15 @@ impl SpotlightView {
                     .as_deref()
                     .and_then(|p| self.icons.get_or_load(p, 24));
 
-                let icon_el = if let Some(handle) = icon_img {
+                let icon_el = if let Some(swatch) = item.preview_swatch {
+                    div()
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .rounded(px(3.0))
+                        .bg(rgb(swatch))
+                        .border_1()
+                        .border_color(rgb(self.theme.control_border))
+                } else if let Some(handle) = icon_img {
                     div()
                         .w(px(24.0))
                         .h(px(24.0))
@@ -544,11 +670,13 @@ impl SpotlightView {
         let heading = self.catalog.tr(&selected.detail_heading).to_string();
         let selected_idx = self.selected_index;
         let primary_label = match selected.action {
-            ResultAction::OpenPath(_) => self.catalog.tr("Open").to_string(),
-            ResultAction::CopyValue(_) => self.catalog.tr("Copy").to_string(),
-            ResultAction::SystemCommand(_) | ResultAction::PluginExecute { .. } => {
-                self.catalog.tr("Run").to_string()
+            ResultAction::OpenPath(_) | ResultAction::OpenUrl(_) => {
+                self.catalog.tr("Open").to_string()
             }
+            ResultAction::CopyValue(_) => self.catalog.tr("Copy").to_string(),
+            ResultAction::SystemCommand(_)
+            | ResultAction::PluginExecute { .. }
+            | ResultAction::ShellCommand(_) => self.catalog.tr("Run").to_string(),
         };
         let has_path = matches!(selected.action, ResultAction::OpenPath(_));
 
@@ -557,7 +685,22 @@ impl SpotlightView {
             .as_deref()
             .and_then(|p| self.icons.get_or_load(p, 48));
 
-        let icon_el = if let Some(handle) = large_icon {
+        let icon_el = if let Some(swatch) = selected.preview_swatch {
+            div()
+                .w(px(48.0))
+                .h(px(48.0))
+                .rounded(px(3.0))
+                .bg(rgb(swatch))
+                .border_1()
+                .border_color(rgb(tint_color(self.theme.panel_bg, B_DARKEN_3_TINT)))
+                .child(
+                    div()
+                        .size_full()
+                        .border_t_1()
+                        .border_l_1()
+                        .border_color(rgb(tint_color(swatch, 0.55))),
+                )
+        } else if let Some(handle) = large_icon {
             div()
                 .w(px(48.0))
                 .h(px(48.0))

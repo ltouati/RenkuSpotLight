@@ -45,6 +45,9 @@ jobs:
             head -n 5 "$f" | grep -q 'SPDX-License-Identifier' || { echo "Missing SPDX: $f"; exit 1; }
           done
           bash -n scripts/build-hpkg.sh
+          for sh in sdk/examples/*.sh; do
+            sh -n "$sh"
+          done
           test -f packaging/PackageInfo.in
           grep -q 'B_BACKGROUND_APP' packaging/RenkuSpotLight.rdef
           for f in data/catalogs/*.catkeys; do

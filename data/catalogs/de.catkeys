@@ -45,3 +45,29 @@ Empty Trash	Spotlight		Papierkorb leeren
 Shut Down RenkuOS	Spotlight		RenkuOS herunterfahren
 Trash emptied	Spotlight		Papierkorb geleert
 Trash is already empty	Spotlight		Der Papierkorb ist bereits leer
+Take Screenshot	Spotlight		Bildschirmfoto aufnehmen
+Screenshot in 3s	Spotlight		Bildschirmfoto in 3s
+Open Home Folder	Spotlight		Benutzerordner oeffnen
+Open Desktop	Spotlight		Schreibtisch oeffnen
+Open Trash	Spotlight		Papierkorb oeffnen
+Copy Local IP Address	Spotlight		Lokale IP-Adresse kopieren
+No active IPv4 address found	Spotlight		Keine aktive IPv4-Adresse gefunden
+Check System Updates	Spotlight		Systemupdates pruefen
+Open HaikuDepot	Spotlight		HaikuDepot oeffnen
+Open Activity Monitor	Spotlight		Aktivitaetsmonitor oeffnen
+Restart Tracker	Spotlight		Tracker neu starten
+Restart Deskbar	Spotlight		Deskbar neu starten
+Network / Wi-Fi Settings	Spotlight		Netzwerk- / WLAN-Einstellungen
+Display & Resolution Settings	Spotlight		Bildschirm- & Aufloesungseinstellungen
+Sound Settings	Spotlight		Audio-Einstellungen
+Bluetooth Settings	Spotlight		Bluetooth-Einstellungen
+Keyboard Shortcuts	Spotlight		Tastaturkuerzel
+Color	Spotlight		Farbe
+Base	Spotlight		Basis
+UUID	Spotlight		UUID
+Timestamp	Spotlight		Zeitstempel
+Web	Spotlight		Web
+Docs	Spotlight		Dokumentation
+Process	Spotlight		Prozess
+Recent	Spotlight		Zuletzt
+Bookmark	Spotlight		Lesezeichen
