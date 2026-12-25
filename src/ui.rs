@@ -1,23 +1,24 @@
 // Copyright 2026, RenkuOS Contributors.
 // SPDX-License-Identifier: MIT
 
-//! Borderless RenkuOS Spotlight GPUI View.
-//!
-//! Reuses live configured Haiku/RenkuOS system colors (`ui_color`), font sizes
-//! (`be_plain_font`), scrollbar preferences (`get_scroll_bar_info`), and native
-//! HVIF app/file icons (`BNodeInfo::GetTrackerIcon`).
+//! Borderless RenkuOS Spotlight GPUI View built on `renku-kit` (authentic
+//! Haiku/RenkuOS Interface Kit widgets: `BTextControl`, `BScrollBar`, `BButton`,
+//! `BBox`, `BSeparatorView`, `HaikuControlLook`, and native HVIF icons).
 
 use gpui::{
     Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Render, ScrollDelta, ScrollEvent, Styled, Window, div, img,
-    prelude::FluentBuilder, px, rgb,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollDelta, ScrollEvent,
+    Styled, Window, div, img, px, rgb,
 };
-use renku_spotlight::haiku_theme::{HaikuTheme, IconCache};
+use renku_kit::{
+    B_DARKEN_1_TINT, B_DARKEN_2_TINT, B_DARKEN_3_TINT, B_LIGHTEN_MAX_TINT, ButtonStyle, HaikuTheme,
+    IconCache, ScrollBarState, TextInputState, renku_badge, renku_box, renku_button, renku_keycap,
+    renku_separator, renku_text_control, renku_vertical_scrollbar, tint_color,
+};
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::providers::{ResultAction, ResultCategory, SearchEngine, SearchResult};
 use renku_spotlight::settings::SpotlightSettings;
 use std::process::Command;
-use std::time::Instant;
 
 pub struct SpotlightView {
     engine: SearchEngine,
@@ -25,12 +26,11 @@ pub struct SpotlightView {
     settings: SpotlightSettings,
     theme: HaikuTheme,
     icons: IconCache,
-    query: String,
+    input: TextInputState,
     results: Vec<SearchResult>,
     selected_index: usize,
-    scroll_offset: usize,
-    last_visible_rows: usize,
-    last_edit: Instant,
+    scrollbar: ScrollBarState,
+    last_track_travel: f32,
     focus_handle: FocusHandle,
     status_feedback: Option<String>,
 }
@@ -44,72 +44,48 @@ impl SpotlightView {
         initial_query: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let results = engine.search_filtered(&initial_query, 15, &settings);
+        let input = TextInputState::new(initial_query);
+        let results = engine.search_filtered(input.text(), 15, &settings);
         let focus_handle = cx.focus_handle();
+        let mut scrollbar = ScrollBarState::new();
+        scrollbar.update_bounds(results.len(), 6);
         Self {
             engine,
             catalog,
             settings,
             theme,
             icons: IconCache::new(),
-            query: initial_query,
+            input,
             results,
             selected_index: 0,
-            scroll_offset: 0,
-            last_visible_rows: 7,
-            last_edit: Instant::now(),
+            scrollbar,
+            last_track_travel: 200.0,
             focus_handle,
             status_feedback: None,
         }
     }
 
-    fn row_height(&self) -> f32 {
-        // BeOS/Haiku HIG: generous two-line list item height scaling with live font size
-        (self.theme.plain_font_size * 3.8).max(52.0)
-    }
-
     fn refresh_results(&mut self) {
-        self.last_edit = Instant::now();
-        self.results = self.engine.search_filtered(&self.query, 15, &self.settings);
+        self.results = self
+            .engine
+            .search_filtered(self.input.text(), 15, &self.settings);
         self.selected_index = 0;
-        self.scroll_offset = 0;
+        self.scrollbar.offset = 0;
+        self.scrollbar
+            .update_bounds(self.results.len(), self.scrollbar.visible_items.max(1));
         self.status_feedback = None;
-    }
-
-    fn clamp_scroll(&mut self, visible_rows: usize) {
-        let max_scroll = self.results.len().saturating_sub(visible_rows);
-        if self.scroll_offset > max_scroll {
-            self.scroll_offset = max_scroll;
-        }
-    }
-
-    fn ensure_selected_visible(&mut self, visible_rows: usize) {
-        if self.selected_index < self.scroll_offset {
-            self.scroll_offset = self.selected_index;
-        } else if visible_rows > 0 && self.selected_index >= self.scroll_offset + visible_rows {
-            self.scroll_offset = self.selected_index + 1 - visible_rows;
-        }
-        self.clamp_scroll(visible_rows);
     }
 
     fn move_selection(&mut self, delta: isize) {
         if self.results.is_empty() {
             self.selected_index = 0;
-            self.scroll_offset = 0;
+            self.scrollbar.offset = 0;
             return;
         }
         let len = self.results.len() as isize;
         let next = (self.selected_index as isize + delta).rem_euclid(len);
         self.selected_index = next as usize;
-        let vis = self.last_visible_rows.max(1);
-        self.ensure_selected_visible(vis);
-    }
-
-    fn scroll_by(&mut self, delta: isize) {
-        let vis = self.last_visible_rows.max(1);
-        let max_scroll = self.results.len().saturating_sub(vis) as isize;
-        let next = (self.scroll_offset as isize + delta).clamp(0, max_scroll);
-        self.scroll_offset = next as usize;
+        self.scrollbar.ensure_visible(self.selected_index);
     }
 
     fn execute_index(&mut self, idx: usize, reveal_in_tracker: bool, cx: &mut Context<Self>) {
@@ -157,9 +133,24 @@ impl SpotlightView {
                 self.move_selection(1);
                 cx.notify();
             }
+            "left" => {
+                self.input.move_left();
+                cx.notify();
+            }
+            "right" => {
+                self.input.move_right();
+                cx.notify();
+            }
             "backspace" => {
-                self.query.pop();
-                self.refresh_results();
+                if self.input.backspace() {
+                    self.refresh_results();
+                }
+                cx.notify();
+            }
+            "delete" => {
+                if self.input.delete() {
+                    self.refresh_results();
+                }
                 cx.notify();
             }
             "enter" => {
@@ -167,13 +158,11 @@ impl SpotlightView {
                 self.execute_index(self.selected_index, reveal, cx);
                 cx.notify();
             }
-            "escape" => {
-                cx.quit();
-            }
+            "escape" => cx.quit(),
             _ => {
                 if let Some(ch) = &event.keystroke.key_char {
                     if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
-                        self.query.push_str(ch);
+                        self.input.insert_str(ch);
                         self.refresh_results();
                         cx.notify();
                     }
@@ -193,10 +182,36 @@ impl SpotlightView {
             ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
         };
         if dy > 0.1 {
-            self.scroll_by(-1);
+            self.scrollbar.scroll_by(-1);
             cx.notify();
         } else if dy < -0.1 {
-            self.scroll_by(1);
+            self.scrollbar.scroll_by(1);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scrollbar.is_dragging() {
+            let y = f32::from(event.position.y);
+            if self.scrollbar.drag_to(y, self.last_track_travel) {
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scrollbar.is_dragging() {
+            self.scrollbar.end_drag();
             cx.notify();
         }
     }
@@ -221,162 +236,15 @@ impl SpotlightView {
         }
     }
 
-    fn keycap(&self, label: &str) -> impl IntoElement {
-        let cap_fs = (self.theme.plain_font_size - 2.0).max(10.0);
-        div()
-            .h(px(cap_fs + 10.0))
-            .px(px(7.0))
-            .pb(px(3.0))
-            .bg(rgb(self.theme.control_bg))
-            .border_1()
-            .border_color(rgb(self.theme.control_border))
-            .rounded(px(2.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(cap_fs))
-            .text_color(rgb(self.theme.control_text))
-            .child(label.to_string())
-    }
-
-    /// Native Haiku-style vertical scrollbar matching `HaikuControlLook` & `scroll_bar_info`:
-    /// - Clickable track segments above/below thumb for instant page jump
-    /// - Respects configured `double_arrows`, `proportional_scrollbar`, and `B_SCROLL_BAR_THUMB_COLOR`
-    fn render_scrollbar(
-        &self,
-        total: usize,
-        visible: usize,
-        track_height: f32,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let arrow_count = if self.theme.double_arrows { 4.0 } else { 2.0 };
-        let inner_h = (track_height - arrow_count * 14.0).max(40.0);
-        let max_scroll = total.saturating_sub(visible).max(1);
-        let thumb_h = if self.theme.proportional_scrollbar {
-            ((visible as f32 / total.max(1) as f32) * inner_h).clamp(24.0, inner_h)
-        } else {
-            32.0_f32.min(inner_h)
-        };
-        let thumb_top = (self.scroll_offset as f32 / max_scroll as f32) * (inner_h - thumb_h);
-        let track_bg = HaikuTheme::shade(self.theme.panel_bg, -12);
-        let border_col = HaikuTheme::shade(self.theme.panel_bg, -48);
-        let thumb_bg = self.theme.scrollbar_thumb;
-        let thumb_hi = HaikuTheme::shade(thumb_bg, 22);
-        let arrow_bg = self.theme.control_bg;
-        let arrow_fg = self.theme.control_text;
-        let page = visible.max(1) as isize;
-
-        let make_arrow = |glyph: &'static str, delta: isize, cx: &mut Context<Self>| {
-            div()
-                .w_full()
-                .h(px(14.0))
-                .pb(px(1.0))
-                .bg(rgb(arrow_bg))
-                .border_b_1()
-                .border_color(rgb(border_col))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(9.0))
-                .text_color(rgb(arrow_fg))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _ev, _win, cx| {
-                        this.scroll_by(delta);
-                        cx.notify();
-                    }),
-                )
-                .child(glyph)
-        };
-
-        let mut bar = div()
-            .w(px(14.0))
-            .h_full()
-            .bg(rgb(track_bg))
-            .border_l_1()
-            .border_color(rgb(border_col))
-            .flex()
-            .flex_col()
-            .child(make_arrow("^", -1, cx));
-
-        if self.theme.double_arrows {
-            bar = bar.child(make_arrow("v", 1, cx));
-        }
-
-        // Track with clickable page-up above thumb, beveled Haiku thumb, and clickable page-down below
-        bar = bar.child(
-            div()
-                .flex_1()
-                .w_full()
-                .bg(rgb(track_bg))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(thumb_top))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _ev, _win, cx| {
-                                this.scroll_by(-page);
-                                cx.notify();
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(thumb_h))
-                        .bg(rgb(thumb_bg))
-                        .border_1()
-                        .border_color(rgb(border_col))
-                        .child(
-                            div()
-                                .size_full()
-                                .border_t_1()
-                                .border_l_1()
-                                .border_color(rgb(thumb_hi))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(2.0))
-                                .child(div().w(px(6.0)).h(px(1.0)).bg(rgb(border_col)))
-                                .child(div().w(px(6.0)).h(px(1.0)).bg(rgb(border_col))),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .w_full()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _ev, _win, cx| {
-                                this.scroll_by(page);
-                                cx.notify();
-                            }),
-                        ),
-                ),
-        );
-
-        if self.theme.double_arrows {
-            bar = bar.child(make_arrow("^", -1, cx));
-        }
-        bar.child(make_arrow("v", 1, cx))
-    }
-
     fn render_results_list(
         &mut self,
-        visible_rows: usize,
         list_height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let m = self.theme.metrics();
         let list_bg = self.theme.list_bg;
-        let header_bg = HaikuTheme::shade(self.theme.panel_bg, 6);
-        let border_col = HaikuTheme::shade(self.theme.panel_bg, -24);
-        let row_h = self.row_height();
-        let body_fs = self.theme.plain_font_size;
-        let sub_fs = (body_fs - 1.5).max(10.0);
+        let header_bg = tint_color(self.theme.panel_bg, 0.94);
+        let border_col = tint_color(self.theme.panel_bg, B_DARKEN_1_TINT);
 
         let mut items_col = div()
             .flex_1()
@@ -389,14 +257,14 @@ impl SpotlightView {
         if self.results.is_empty() {
             items_col = items_col.child(
                 div()
-                    .p(px(18.0))
-                    .text_size(px(body_fs))
-                    .text_color(rgb(HaikuTheme::shade(self.theme.list_text, 90)))
+                    .p(px(m.window_spacing))
+                    .text_size(px(m.plain_font))
+                    .text_color(rgb(tint_color(self.theme.list_text, 0.55)))
                     .child(self.catalog.tr("No matching results").to_string()),
             );
         } else {
-            let start = self.scroll_offset;
-            let end = (start + visible_rows).min(self.results.len());
+            let start = self.scrollbar.offset;
+            let end = (start + self.scrollbar.visible_items).min(self.results.len());
             let mut last_category: Option<ResultCategory> = None;
 
             for idx in start..end {
@@ -407,7 +275,7 @@ impl SpotlightView {
                     items_col = items_col.child(
                         div()
                             .w_full()
-                            .h(px((body_fs - 2.0).max(10.0) + 14.0))
+                            .h(px(m.sub_font + 14.0))
                             .pb(px(3.0))
                             .bg(rgb(header_bg))
                             .border_b_1()
@@ -415,8 +283,8 @@ impl SpotlightView {
                             .px(px(14.0))
                             .flex()
                             .items_center()
-                            .text_size(px((body_fs - 2.0).max(10.0)))
-                            .text_color(rgb(HaikuTheme::shade(self.theme.panel_text, 80)))
+                            .text_size(px(m.sub_font))
+                            .text_color(rgb(tint_color(self.theme.panel_text, 0.65)))
                             .child(header_label),
                     );
                 }
@@ -433,9 +301,9 @@ impl SpotlightView {
                     self.theme.list_text
                 };
                 let sub_fg = if selected {
-                    HaikuTheme::shade(self.theme.list_selected_text, 40)
+                    tint_color(self.theme.list_selected_text, 0.78)
                 } else {
-                    HaikuTheme::shade(self.theme.list_text, 92)
+                    tint_color(self.theme.list_text, 0.58)
                 };
                 let title = self.catalog.tr(&item.title).to_string();
                 let icon_img = item
@@ -461,7 +329,7 @@ impl SpotlightView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(sub_fs))
+                        .text_size(px(m.sub_font))
                         .text_color(rgb(0xffffff))
                         .child(Self::badge_glyph(item.category))
                 };
@@ -469,12 +337,12 @@ impl SpotlightView {
                 items_col = items_col.child(
                     div()
                         .w_full()
-                        .h(px(row_h))
+                        .h(px(m.list_row_height))
                         .px(px(14.0))
                         .py(px(9.0))
                         .bg(rgb(row_bg))
                         .border_b_1()
-                        .border_color(rgb(HaikuTheme::shade(row_bg, -14)))
+                        .border_color(rgb(tint_color(row_bg, 1.07)))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -503,7 +371,7 @@ impl SpotlightView {
                                 .child(
                                     div()
                                         .whitespace_nowrap()
-                                        .text_size(px(body_fs))
+                                        .text_size(px(m.plain_font))
                                         .text_color(rgb(title_fg))
                                         .child(title),
                                 )
@@ -511,7 +379,7 @@ impl SpotlightView {
                                     div()
                                         .whitespace_nowrap()
                                         .pb(px(3.0))
-                                        .text_size(px(sub_fs))
+                                        .text_size(px(m.sub_font))
                                         .text_color(rgb(sub_fg))
                                         .child(item.subtitle),
                                 ),
@@ -521,47 +389,72 @@ impl SpotlightView {
         }
 
         let mut container = div()
-            .w(px(384.0))
+            .w(px(390.0))
             .h_full()
             .flex()
             .flex_row()
             .on_scroll(cx.listener(Self::on_list_scroll))
             .child(items_col);
 
-        if self.results.len() > visible_rows {
-            container = container.child(self.render_scrollbar(
-                self.results.len(),
-                visible_rows,
+        if self.scrollbar.is_scrollable() {
+            let arrow_count = if self.theme.double_arrows { 4.0 } else { 2.0 };
+            let track_h = (list_height - arrow_count * m.scrollbar_breadth).max(m.min_knob_size);
+            let (_, _, travel) = self.scrollbar.thumb_geometry(
+                track_h,
+                self.theme.proportional_scrollbar,
+                m.min_knob_size,
+            );
+            self.last_track_travel = travel;
+
+            let entity = cx.entity().clone();
+            let entity_page = entity.clone();
+            let sb_el = renku_vertical_scrollbar(
+                &self.theme,
+                &self.scrollbar,
                 list_height,
-                cx,
-            ));
+                move |delta, _win, app| {
+                    entity.update(app, |this, cx| {
+                        this.scrollbar.scroll_by(delta);
+                        cx.notify();
+                    });
+                },
+                move |delta, _win, app| {
+                    entity_page.update(app, |this, cx| {
+                        this.scrollbar.scroll_by(delta);
+                        cx.notify();
+                    });
+                },
+                cx.listener(|this, ev: &MouseDownEvent, _win, cx| {
+                    this.scrollbar.begin_drag(f32::from(ev.position.y));
+                    cx.notify();
+                }),
+            );
+            container = container.child(sb_el);
         }
 
         container
     }
 
     fn render_preview_pane(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let m = self.theme.metrics();
         let doc_bg = self.theme.doc_bg;
         let doc_text = self.theme.doc_text;
-        let body_fs = self.theme.plain_font_size;
-        let sub_fs = (body_fs - 1.5).max(10.0);
-        let head_fs = body_fs + 5.0;
 
         let mut pane = div()
             .flex_1()
             .h_full()
             .bg(rgb(doc_bg))
-            .p(px(20.0))
+            .p(px(m.window_spacing + 4.0))
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .gap(px(m.item_spacing))
             .overflow_hidden();
 
         let Some(selected) = self.results.get(self.selected_index).cloned() else {
             return pane.child(
                 div()
-                    .text_size(px(body_fs))
-                    .text_color(rgb(HaikuTheme::shade(doc_text, 90)))
+                    .text_size(px(m.plain_font))
+                    .text_color(rgb(tint_color(doc_text, 0.55)))
                     .child(self.catalog.tr("No matching results").to_string()),
             );
         };
@@ -600,30 +493,14 @@ impl SpotlightView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(head_fs))
+                .text_size(px(m.heading_font))
                 .text_color(rgb(0xffffff))
                 .child(Self::badge_glyph(selected.category))
         };
 
-        let badge_fs = (body_fs - 2.5).max(10.0);
         let mut badge_row = div().flex().flex_row().items_center().gap(px(6.0));
         for b in &selected.badges {
-            badge_row = badge_row.child(
-                div()
-                    .h(px(badge_fs + 10.0))
-                    .bg(rgb(self.theme.control_bg))
-                    .border_1()
-                    .border_color(rgb(self.theme.control_border))
-                    .rounded(px(2.0))
-                    .px(px(8.0))
-                    .pb(px(3.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(badge_fs))
-                    .text_color(rgb(self.theme.control_text))
-                    .child(self.catalog.tr(b).to_string()),
-            );
+            badge_row = badge_row.child(renku_badge(&self.theme, self.catalog.tr(b)));
         }
 
         pane = pane
@@ -643,93 +520,56 @@ impl SpotlightView {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(px(head_fs))
+                                    .text_size(px(m.heading_font))
                                     .text_color(rgb(doc_text))
                                     .child(heading),
                             )
                             .child(badge_row),
                     ),
             )
+            .child(renku_separator(&self.theme))
             .child(
-                div()
-                    .w_full()
-                    .h(px(1.0))
-                    .bg(rgb(HaikuTheme::shade(self.theme.panel_bg, -8))),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .bg(rgb(HaikuTheme::shade(doc_bg, -8)))
-                    .border_1()
-                    .border_color(rgb(HaikuTheme::shade(self.theme.panel_bg, -8)))
-                    .rounded(px(2.0))
-                    .p(px(10.0))
+                renku_box(&self.theme)
+                    .p(px(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(3.0))
+                    .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(px(sub_fs))
-                            .text_color(rgb(HaikuTheme::shade(doc_text, 85)))
+                            .text_size(px(m.sub_font))
+                            .text_color(rgb(tint_color(doc_text, 0.58)))
                             .child(self.catalog.tr(selected.category.catalog_key()).to_string()),
                     )
                     .child(
                         div()
-                            .text_size(px(body_fs))
+                            .text_size(px(m.plain_font))
                             .text_color(rgb(doc_text))
                             .child(selected.subtitle.clone()),
                     ),
             );
 
-        let btn_h = body_fs + 18.0;
         let mut actions_row = div().flex().flex_row().items_center().gap(px(10.0)).child(
-            div()
-                .h(px(btn_h))
-                .px(px(18.0))
-                .pb(px(5.0))
-                .bg(rgb(self.theme.control_highlight))
-                .border_1()
-                .border_color(rgb(HaikuTheme::shade(self.theme.control_highlight, -24)))
-                .rounded(px(2.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(body_fs))
-                .text_color(rgb(0xffffff))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _ev, _win, cx| {
-                        this.execute_index(selected_idx, false, cx);
-                        cx.notify();
-                    }),
-                )
-                .child(primary_label),
+            renku_button(
+                &self.theme,
+                primary_label,
+                ButtonStyle::Primary,
+                cx.listener(move |this, _ev, _win, cx| {
+                    this.execute_index(selected_idx, false, cx);
+                    cx.notify();
+                }),
+            ),
         );
 
         if has_path {
-            actions_row = actions_row.child(
-                div()
-                    .h(px(btn_h))
-                    .px(px(16.0))
-                    .pb(px(5.0))
-                    .bg(rgb(self.theme.control_bg))
-                    .border_1()
-                    .border_color(rgb(self.theme.control_border))
-                    .rounded(px(2.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(body_fs))
-                    .text_color(rgb(self.theme.control_text))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _ev, _win, cx| {
-                            this.execute_index(selected_idx, true, cx);
-                            cx.notify();
-                        }),
-                    )
-                    .child(self.catalog.tr("Reveal in Tracker").to_string()),
-            );
+            actions_row = actions_row.child(renku_button(
+                &self.theme,
+                self.catalog.tr("Reveal in Tracker"),
+                ButtonStyle::Standard,
+                cx.listener(move |this, _ev, _win, cx| {
+                    this.execute_index(selected_idx, true, cx);
+                    cx.notify();
+                }),
+            ));
         }
 
         pane = pane.child(actions_row);
@@ -739,7 +579,7 @@ impl SpotlightView {
             for line in selected.detail_lines.iter().take(10) {
                 body = body.child(
                     div()
-                        .text_size(px(body_fs))
+                        .text_size(px(m.plain_font))
                         .text_color(rgb(doc_text))
                         .child(line.clone()),
                 );
@@ -757,7 +597,7 @@ impl SpotlightView {
                     .rounded(px(2.0))
                     .px(px(10.0))
                     .py(px(6.0))
-                    .text_size(px(body_fs))
+                    .text_size(px(m.plain_font))
                     .text_color(rgb(self.theme.control_highlight))
                     .child(feedback.clone()),
             );
@@ -765,7 +605,6 @@ impl SpotlightView {
 
         pane
     }
-
 }
 
 impl Focusable for SpotlightView {
@@ -781,42 +620,41 @@ impl Render for SpotlightView {
         }
         window.request_animation_frame();
 
+        let m = self.theme.metrics();
         let vp_h = f32::from(window.viewport_size().height);
-        let list_h = (vp_h - 114.0).max(160.0);
-        let row_h = self.row_height();
-        let visible_rows = (((list_h - 46.0) / row_h).floor() as usize).max(3);
-        self.last_visible_rows = visible_rows;
-        self.clamp_scroll(visible_rows);
+        let list_h = (vp_h - 120.0).max(160.0);
+        let visible_rows = (((list_h - (m.sub_font + 22.0)) / m.list_row_height).floor() as usize).max(3);
+        self.scrollbar.update_bounds(self.results.len(), visible_rows);
 
-        let is_empty = self.query.is_empty();
-        let caret_visible = (self.last_edit.elapsed().as_millis() / 500) % 2 == 0;
-        let placeholder = self
-            .catalog
-            .tr("Search apps, files, or calculate...")
-            .to_string();
         let panel_bg = self.theme.panel_bg;
-        let border_col = self.theme.control_border;
-        let outer_border = HaikuTheme::shade(panel_bg, -60);
-        let bevel_hi = HaikuTheme::shade(panel_bg, 32);
-        let body_fs = self.theme.plain_font_size;
-        let sub_fs = (body_fs - 1.5).max(10.0);
-        let input_fs = body_fs + 5.0;
+        let outer_border = tint_color(panel_bg, B_DARKEN_3_TINT);
+        let divider_col = tint_color(panel_bg, B_DARKEN_2_TINT);
+        let bevel_hi = tint_color(panel_bg, B_LIGHTEN_MAX_TINT);
+        let input_fs = m.plain_font + 4.0;
 
-        let left = self.render_results_list(visible_rows, list_h, cx);
+        let clear_btn = if !self.input.is_empty() {
+            Some(renku_button(
+                &self.theme,
+                self.catalog.tr("Clear"),
+                ButtonStyle::Compact,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.input.clear();
+                    this.refresh_results();
+                    cx.notify();
+                }),
+            ))
+        } else {
+            None
+        };
+
+        let left = self.render_results_list(list_h, cx);
         let right = self.render_preview_pane(cx);
-        let main_body = div()
-            .flex_1()
-            .w_full()
-            .flex()
-            .flex_row()
-            .overflow_hidden()
-            .child(left)
-            .child(div().w(px(1.0)).h_full().bg(rgb(border_col)))
-            .child(right);
 
         div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .size_full()
             .bg(rgb(panel_bg))
             .border_1()
@@ -829,7 +667,7 @@ impl Render for SpotlightView {
                     .border_t_1()
                     .border_l_1()
                     .border_color(rgb(bevel_hi))
-                    // Subtle 12px top drag handle strip
+                    // Dedicated 12px top drag handle strip
                     .child(
                         div()
                             .w_full()
@@ -842,11 +680,11 @@ impl Render for SpotlightView {
                                 div()
                                     .w(px(28.0))
                                     .h(px(2.0))
-                                    .bg(rgb(border_col))
+                                    .bg(rgb(divider_col))
                                     .rounded(px(1.0)),
                             ),
                     )
-                    // Top Search Bar
+                    // Authentic BTextControl search bar
                     .child(
                         div()
                             .w_full()
@@ -855,108 +693,38 @@ impl Render for SpotlightView {
                             .pt(px(2.0))
                             .bg(rgb(panel_bg))
                             .border_b_1()
-                            .border_color(rgb(border_col))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(44.0))
-                                    .px(px(12.0))
-                                    .bg(rgb(self.theme.doc_bg))
-                                    .border_1()
-                                    .border_color(rgb(border_col))
-                                    .rounded(px(2.0))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(10.0))
-                                    .child(if is_empty {
-                                        div()
-                                            .flex_1()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .w(px(1.5))
-                                                    .h(px(input_fs + 2.0))
-                                                    .when(caret_visible, |c| {
-                                                        c.bg(rgb(self.theme.doc_text))
-                                                    })
-                                                    .mr(px(4.0)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .pb(px(3.0))
-                                                    .text_size(px(input_fs - 1.0))
-                                                    .text_color(rgb(HaikuTheme::shade(
-                                                        self.theme.doc_text,
-                                                        110,
-                                                    )))
-                                                    .child(placeholder),
-                                            )
-                                    } else {
-                                        div()
-                                            .flex_1()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .pb(px(3.0))
-                                                    .text_size(px(input_fs))
-                                                    .text_color(rgb(self.theme.doc_text))
-                                                    .child(self.query.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(1.5))
-                                                    .h(px(input_fs + 2.0))
-                                                    .when(caret_visible, |c| {
-                                                        c.bg(rgb(self.theme.doc_text))
-                                                    })
-                                                    .ml(px(2.0)),
-                                            )
-                                    })
-                                    .when(!is_empty, |bar| {
-                                        bar.child(
-                                            div()
-                                                .h(px(sub_fs + 12.0))
-                                                .px(px(10.0))
-                                                .pb(px(3.0))
-                                                .bg(rgb(self.theme.control_bg))
-                                                .border_1()
-                                                .border_color(rgb(border_col))
-                                                .rounded(px(2.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(sub_fs))
-                                                .text_color(rgb(self.theme.control_text))
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(|this, _ev, _win, cx| {
-                                                        this.query.clear();
-                                                        this.refresh_results();
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child(self.catalog.tr("Clear").to_string()),
-                                        )
-                                    }),
-                            ),
+                            .border_color(rgb(divider_col))
+                            .child(renku_text_control(
+                                &self.theme,
+                                &self.input,
+                                self.catalog.tr("Search apps, files, or calculate..."),
+                                input_fs,
+                                true,
+                                clear_btn,
+                            )),
                     )
-                    .child(main_body)
-                    // Bottom Status Bar (uniform vertical alignment across keycaps, labels, count & grip)
+                    // Split Body
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .overflow_hidden()
+                            .child(left)
+                            .child(div().w(px(1.0)).h_full().bg(rgb(divider_col)))
+                            .child(right),
+                    )
+                    // Bottom Status Bar
                     .child(
                         div()
                             .w_full()
-                            .h(px(sub_fs + 20.0))
+                            .h(px(m.sub_font + 20.0))
                             .pl(px(12.0))
                             .pr(px(6.0))
                             .bg(rgb(panel_bg))
                             .border_t_1()
-                            .border_color(rgb(border_col))
+                            .border_color(rgb(divider_col))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -973,11 +741,11 @@ impl Render for SpotlightView {
                                             .flex_row()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .child(self.keycap("Enter"))
+                                            .child(renku_keycap(&self.theme, "Enter"))
                                             .child(
                                                 div()
                                                     .pb(px(3.0))
-                                                    .text_size(px(sub_fs))
+                                                    .text_size(px(m.sub_font))
                                                     .text_color(rgb(self.theme.panel_text))
                                                     .child(self.catalog.tr("Open").to_string()),
                                             ),
@@ -988,11 +756,11 @@ impl Render for SpotlightView {
                                             .flex_row()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .child(self.keycap("Alt+Enter"))
+                                            .child(renku_keycap(&self.theme, "Alt+Enter"))
                                             .child(
                                                 div()
                                                     .pb(px(3.0))
-                                                    .text_size(px(sub_fs))
+                                                    .text_size(px(m.sub_font))
                                                     .text_color(rgb(self.theme.panel_text))
                                                     .child(
                                                         self.catalog
@@ -1013,11 +781,11 @@ impl Render for SpotlightView {
                                                     cx.quit();
                                                 }),
                                             )
-                                            .child(self.keycap("Esc"))
+                                            .child(renku_keycap(&self.theme, "Esc"))
                                             .child(
                                                 div()
                                                     .pb(px(3.0))
-                                                    .text_size(px(sub_fs))
+                                                    .text_size(px(m.sub_font))
                                                     .text_color(rgb(self.theme.panel_text))
                                                     .child(self.catalog.tr("Close").to_string()),
                                             ),
@@ -1032,11 +800,8 @@ impl Render for SpotlightView {
                                     .child(
                                         div()
                                             .pb(px(3.0))
-                                            .text_size(px(sub_fs))
-                                            .text_color(rgb(HaikuTheme::shade(
-                                                self.theme.panel_text,
-                                                75,
-                                            )))
+                                            .text_size(px(m.sub_font))
+                                            .text_color(rgb(tint_color(self.theme.panel_text, 0.65)))
                                             .child(format!(
                                                 "{} {}",
                                                 self.results.len(),
@@ -1054,9 +819,9 @@ impl Render for SpotlightView {
                                             .gap(px(2.0))
                                             .pb(px(2.0))
                                             .pr(px(2.0))
-                                            .child(div().w(px(10.0)).h(px(1.5)).bg(rgb(border_col)))
-                                            .child(div().w(px(7.0)).h(px(1.5)).bg(rgb(border_col)))
-                                            .child(div().w(px(4.0)).h(px(1.5)).bg(rgb(border_col))),
+                                            .child(div().w(px(10.0)).h(px(1.5)).bg(rgb(divider_col)))
+                                            .child(div().w(px(7.0)).h(px(1.5)).bg(rgb(divider_col)))
+                                            .child(div().w(px(4.0)).h(px(1.5)).bg(rgb(divider_col))),
                                     ),
                             ),
                     ),

@@ -5,7 +5,6 @@
 
 pub mod calc;
 pub mod fuzzy;
-pub mod haiku_theme;
 pub mod i18n;
 pub mod instance;
 pub mod plugins;

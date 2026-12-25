@@ -8,7 +8,7 @@ mod ui;
 use crate::ui::SpotlightView;
 use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
 use gpui_renku::RenkuPlatform;
-use renku_spotlight::haiku_theme::HaikuTheme;
+use renku_kit::HaikuTheme;
 use renku_spotlight::i18n::{APP_SIGNATURE, Catalog};
 use renku_spotlight::instance::{DEFAULT_PID_PATH, ToggleOutcome, toggle_or_acquire};
 use renku_spotlight::providers::SearchEngine;
