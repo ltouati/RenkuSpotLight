@@ -42,6 +42,7 @@ jobs:
           done
           bash -n scripts/build-hpkg.sh
           test -f packaging/PackageInfo.in
+          grep -q 'B_BACKGROUND_APP' packaging/RenkuSpotLight.rdef
           for f in data/catalogs/*.catkeys; do
             echo "Checking $f"
             head -n 1 "$f" | grep -q "application/x-vnd.RenkuOS-Spotlight"
