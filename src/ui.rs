@@ -11,9 +11,10 @@ use gpui::{
     Styled, Window, div, img, px, rgb,
 };
 use renku_kit::{
-    B_DARKEN_1_TINT, B_DARKEN_2_TINT, B_DARKEN_3_TINT, B_LIGHTEN_MAX_TINT, ButtonStyle, HaikuTheme,
-    IconCache, ScrollBarState, TextInputState, renku_badge, renku_box, renku_button, renku_keycap,
-    renku_separator, renku_text_control, renku_vertical_scrollbar, tint_color,
+    B_DARKEN_1_TINT, B_DARKEN_2_TINT, B_DARKEN_3_TINT, B_LIGHTEN_MAX_TINT, ButtonStyle,
+    ControlState, HaikuTheme, IconCache, ScrollBarState, TextInputState, recessed_outer_frame,
+    renku_badge, renku_button, renku_group_frame, renku_keycap, renku_separator,
+    renku_separator_vertical, renku_text_control_with_state, renku_vertical_scrollbar, tint_color,
 };
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::providers::{ResultAction, ResultCategory, SearchEngine, SearchResult};
@@ -356,6 +357,12 @@ impl SpotlightView {
                         .child(Self::badge_glyph(item.category))
                 };
 
+                let row_divider = if self.theme.is_dark() {
+                    tint_color(row_bg, 0.85)
+                } else {
+                    tint_color(row_bg, 1.07)
+                };
+
                 items_col = items_col.child(
                     div()
                         .w_full()
@@ -364,7 +371,7 @@ impl SpotlightView {
                         .py(px(9.0))
                         .bg(rgb(row_bg))
                         .border_b_1()
-                        .border_color(rgb(tint_color(row_bg, 1.07)))
+                        .border_color(rgb(row_divider))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -551,30 +558,38 @@ impl SpotlightView {
             )
             .child(renku_separator(&self.theme))
             .child(
-                renku_box(&self.theme)
-                    .p(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(m.sub_font))
-                            .text_color(rgb(tint_color(doc_text, 0.58)))
-                            .child(self.catalog.tr(selected.category.catalog_key()).to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(m.plain_font))
-                            .text_color(rgb(doc_text))
-                            .child(selected.subtitle.clone()),
-                    ),
+                div().w_full().child(renku_group_frame(
+                    &self.theme,
+                    div()
+                        .w_full()
+                        .p(px(10.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(m.sub_font))
+                                .text_color(rgb(tint_color(self.theme.panel_text, 0.58)))
+                                .child(
+                                    self.catalog
+                                        .tr(selected.category.catalog_key())
+                                        .to_string(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(m.plain_font))
+                                .text_color(rgb(self.theme.panel_text))
+                                .child(selected.subtitle.clone()),
+                        ),
+                )),
             );
 
         let mut actions_row = div().flex().flex_row().items_center().gap(px(10.0)).child(
             renku_button(
                 &self.theme,
                 primary_label,
-                ButtonStyle::Primary,
+                ButtonStyle::Default,
                 cx.listener(move |this, _ev, _win, cx| {
                     this.execute_index(selected_idx, false, cx);
                     cx.notify();
@@ -610,17 +625,27 @@ impl SpotlightView {
         }
 
         if let Some(feedback) = &self.status_feedback {
+            let banner_bg = if self.theme.is_dark() {
+                self.theme.control_bg
+            } else {
+                tint_color(self.theme.control_highlight, 0.14)
+            };
+            let banner_fg = if self.theme.is_dark() {
+                self.theme.control_text
+            } else {
+                self.theme.control_highlight
+            };
             pane = pane.child(
                 div()
                     .mt(px(4.0))
-                    .bg(rgb(0xeaf3fb))
+                    .bg(rgb(banner_bg))
                     .border_1()
                     .border_color(rgb(self.theme.control_highlight))
                     .rounded(px(2.0))
                     .px(px(10.0))
                     .py(px(6.0))
                     .text_size(px(m.plain_font))
-                    .text_color(rgb(self.theme.control_highlight))
+                    .text_color(rgb(banner_fg))
                     .child(feedback.clone()),
             );
         }
@@ -714,17 +739,16 @@ impl Render for SpotlightView {
                             .pb(px(10.0))
                             .pt(px(2.0))
                             .bg(rgb(panel_bg))
-                            .border_b_1()
-                            .border_color(rgb(divider_col))
-                            .child(renku_text_control(
+                            .child(renku_text_control_with_state(
                                 &self.theme,
                                 &self.input,
                                 self.catalog.tr("Search apps, files, or calculate..."),
                                 input_fs,
-                                true,
+                                ControlState::FOCUSED,
                                 clear_btn,
                             )),
                     )
+                    .child(renku_separator(&self.theme))
                     // Split Body
                     .child(
                         div()
@@ -733,10 +757,17 @@ impl Render for SpotlightView {
                             .flex()
                             .flex_row()
                             .overflow_hidden()
-                            .child(left)
-                            .child(div().w(px(1.0)).h_full().bg(rgb(divider_col)))
+                            .child(
+                                div().w(px(390.0)).h_full().child(recessed_outer_frame(
+                                    &self.theme,
+                                    true,
+                                    left,
+                                )),
+                            )
+                            .child(renku_separator_vertical(&self.theme))
                             .child(right),
                     )
+                    .child(renku_separator(&self.theme))
                     // Bottom Status Bar
                     .child(
                         div()
@@ -745,8 +776,6 @@ impl Render for SpotlightView {
                             .pl(px(12.0))
                             .pr(px(6.0))
                             .bg(rgb(panel_bg))
-                            .border_t_1()
-                            .border_color(rgb(divider_col))
                             .flex()
                             .flex_row()
                             .items_center()

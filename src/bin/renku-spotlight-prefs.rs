@@ -6,13 +6,15 @@
 
 use gpui::{
     AppContext, Application, Bounds, Context, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Styled, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, px, rgb, size,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Render, ScrollDelta, ScrollEvent, Styled, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, px, rgb, size,
 };
 use gpui_renku::RenkuPlatform;
 use renku_kit::{
-    B_DARKEN_2_TINT, ButtonStyle, HaikuTheme, TextInputState, renku_button, renku_text_control,
-    tint_color,
+    B_DARKEN_2_TINT, ButtonStyle, ControlState, HaikuTheme, ScrollBarState, TextAlignment,
+    TextInputState, recessed_outer_frame, renku_button, renku_separator, renku_string_view,
+    renku_text_control_with_state, renku_vertical_scrollbar, tint_color,
 };
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::plugins::{DEFAULT_PLUGIN_DIRS, PluginProvider};
@@ -28,6 +30,8 @@ struct SpotlightPrefsView {
     settings: SpotlightSettings,
     plugin_count: usize,
     input: TextInputState,
+    scrollbar: ScrollBarState,
+    last_track_travel: f32,
     status_feedback: Option<String>,
     focus_handle: FocusHandle,
 }
@@ -41,14 +45,62 @@ impl SpotlightPrefsView {
         .detach();
         let settings = SpotlightSettings::load_default();
         let plugin_count = PluginProvider::default_renku().discover_plugins().len();
+        let scrollbar = ScrollBarState::with_bounds(settings.excluded_dirs.len(), 7);
         Self {
             catalog,
             theme,
             settings,
             plugin_count,
             input: TextInputState::new(""),
+            scrollbar,
+            last_track_travel: 160.0,
             status_feedback: None,
             focus_handle: cx.focus_handle(),
+        }
+    }
+
+    fn on_list_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dy = match event.delta {
+            ScrollDelta::Lines(p) => p.y,
+            ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
+        };
+        if dy > 0.1 {
+            self.scrollbar.scroll_by(-1);
+            cx.notify();
+        } else if dy < -0.1 {
+            self.scrollbar.scroll_by(1);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scrollbar.is_dragging() {
+            let y = f32::from(event.position.y);
+            if self.scrollbar.drag_to(y, self.last_track_travel) {
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scrollbar.is_dragging() {
+            self.scrollbar.end_drag();
+            cx.notify();
         }
     }
 
@@ -117,26 +169,37 @@ impl Render for SpotlightPrefsView {
 
         let m = self.theme.metrics();
         let border_col = tint_color(self.theme.panel_bg, B_DARKEN_2_TINT);
+        let row_h = m.plain_font + 22.0;
+        let list_h = 250.0_f32;
+        let visible_rows = (list_h / row_h).floor().max(1.0) as usize;
+        self.scrollbar
+            .update_bounds(self.settings.excluded_dirs.len(), visible_rows);
 
-        let mut list = div()
+        let row_divider = if self.theme.is_dark() {
+            tint_color(self.theme.doc_bg, 0.85)
+        } else {
+            tint_color(self.theme.doc_bg, 1.07)
+        };
+
+        let mut list_items = div()
             .flex_1()
-            .w_full()
+            .h_full()
             .bg(rgb(self.theme.doc_bg))
-            .border_1()
-            .border_color(rgb(border_col))
-            .rounded(px(2.0))
             .flex()
             .flex_col()
             .overflow_hidden();
 
-        for (idx, dir) in self.settings.excluded_dirs.iter().enumerate().take(7) {
-            list = list.child(
+        let start = self.scrollbar.offset;
+        let end = (start + self.scrollbar.visible_items).min(self.settings.excluded_dirs.len());
+        for idx in start..end {
+            let dir = self.settings.excluded_dirs[idx].clone();
+            list_items = list_items.child(
                 div()
                     .w_full()
-                    .h(px(m.plain_font + 22.0))
+                    .h(px(row_h))
                     .px(px(14.0))
                     .border_b_1()
-                    .border_color(rgb(tint_color(self.theme.doc_bg, 1.07)))
+                    .border_color(rgb(row_divider))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -147,7 +210,7 @@ impl Render for SpotlightPrefsView {
                             .pb(px(3.0))
                             .text_size(px(m.plain_font))
                             .text_color(rgb(self.theme.doc_text))
-                            .child(dir.clone()),
+                            .child(dir),
                     )
                     .child(renku_button(
                         &self.theme,
@@ -162,9 +225,61 @@ impl Render for SpotlightPrefsView {
             );
         }
 
+        let mut scroll_inner = div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .border_1()
+            .border_color(rgb(border_col))
+            .on_scroll(cx.listener(Self::on_list_scroll))
+            .child(list_items);
+
+        if self.scrollbar.is_scrollable() {
+            let arrow_count = if self.theme.double_arrows { 4.0 } else { 2.0 };
+            let track_h = (list_h - arrow_count * m.scrollbar_breadth).max(m.min_knob_size);
+            let (_, _, travel) = self.scrollbar.thumb_geometry(
+                track_h,
+                self.theme.proportional_scrollbar,
+                m.min_knob_size,
+            );
+            self.last_track_travel = travel;
+
+            let entity = cx.entity().clone();
+            let entity_page = entity.clone();
+            scroll_inner = scroll_inner.child(renku_vertical_scrollbar(
+                &self.theme,
+                &self.scrollbar,
+                list_h,
+                move |delta, _win, app| {
+                    entity.update(app, |this, cx| {
+                        this.scrollbar.scroll_by(delta);
+                        cx.notify();
+                    });
+                },
+                move |delta, _win, app| {
+                    entity_page.update(app, |this, cx| {
+                        this.scrollbar.scroll_by(delta);
+                        cx.notify();
+                    });
+                },
+                cx.listener(|this, ev: &MouseDownEvent, _win, cx| {
+                    this.scrollbar.begin_drag(f32::from(ev.position.y));
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let list = div().flex_1().w_full().child(recessed_outer_frame(
+            &self.theme,
+            true,
+            scroll_inner,
+        ));
+
         let mut root = div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .size_full()
             .bg(rgb(self.theme.panel_bg))
             .p(px(m.window_spacing + 2.0))
@@ -176,12 +291,11 @@ impl Render for SpotlightPrefsView {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(m.plain_font + 2.0))
-                            .text_color(rgb(self.theme.panel_text))
-                            .child(self.catalog.tr("Excluded Directories").to_string()),
-                    )
+                    .child(renku_string_view(
+                        &self.theme,
+                        self.catalog.tr("Excluded Directories"),
+                        TextAlignment::Left,
+                    ))
                     .child(
                         div()
                             .text_size(px(m.sub_font))
@@ -200,19 +314,19 @@ impl Render for SpotlightPrefsView {
                     .flex_row()
                     .items_center()
                     .gap(px(10.0))
-                    .child(div().flex_1().child(renku_text_control(
+                    .child(div().flex_1().child(renku_text_control_with_state(
                         &self.theme,
                         &self.input,
                         self.catalog
                             .tr("Type a directory path to exclude (e.g. /boot/home/tmp)..."),
                         m.plain_font,
-                        true,
+                        ControlState::FOCUSED,
                         None,
                     )))
                     .child(renku_button(
                         &self.theme,
                         self.catalog.tr("Add"),
-                        ButtonStyle::Primary,
+                        ButtonStyle::Default,
                         cx.listener(|this, _ev, _win, cx| {
                             if this.settings.add_excluded_dir(this.input.text()) {
                                 this.input.clear();
@@ -223,6 +337,7 @@ impl Render for SpotlightPrefsView {
                     )),
             )
             .child(list)
+            .child(renku_separator(&self.theme))
             .child(
                 div()
                     .w_full()
@@ -275,16 +390,26 @@ impl Render for SpotlightPrefsView {
             );
 
         if let Some(feedback) = &self.status_feedback {
+            let banner_bg = if self.theme.is_dark() {
+                self.theme.control_bg
+            } else {
+                tint_color(self.theme.control_highlight, 0.14)
+            };
+            let banner_fg = if self.theme.is_dark() {
+                self.theme.control_text
+            } else {
+                self.theme.control_highlight
+            };
             root = root.child(
                 div()
-                    .bg(rgb(0xeaf3fb))
+                    .bg(rgb(banner_bg))
                     .border_1()
                     .border_color(rgb(self.theme.control_highlight))
                     .rounded(px(2.0))
                     .px(px(10.0))
                     .py(px(5.0))
                     .text_size(px(m.sub_font))
-                    .text_color(rgb(self.theme.control_highlight))
+                    .text_color(rgb(banner_fg))
                     .child(feedback.clone()),
             );
         }
