@@ -2,6 +2,22 @@
 
 A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in Rust with **GPUI (`gpui.rs`)** via [`ltouati/renku-gpui`](https://github.com/ltouati/renku-gpui) and Blade/Vulkan.
 
+![RenkuSpotLight — Live PDF Search with Embedded Quick Look Preview](docs/screenshots/spotlight-preview-pdf.png)
+
+## Screenshots
+
+| Embedded Markdown Preview | Dark Mode & Recent Launches |
+| :---: | :---: |
+| ![Embedded Markdown Preview](docs/screenshots/spotlight-preview-markdown.png) | ![Dark Mode & Recent Launches](docs/screenshots/spotlight-dark-recents.png) |
+
+| Developer Tools & Color Swatch | Spotlight Preferences (Light) |
+| :---: | :---: |
+| ![Color Swatch & Converter](docs/screenshots/spotlight-devtools.png) | ![Spotlight Preferences — General](docs/screenshots/spotlight-prefs-general.png) |
+
+| Spotlight Preferences — Privacy & Plugins (Dark) |
+| :---: |
+| ![Spotlight Preferences — Privacy & Plugins](docs/screenshots/spotlight-prefs-privacy-dark.png) |
+
 ---
 
 ## Features
@@ -39,7 +55,7 @@ A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in R
     - `/boot/system/packages/administrative`
     - `/boot/system/var`
 - **Single-Instance `Alt+Space` Toggle:**
-  - Pressing `Alt+Space` opens Spotlight if closed and dismisses it cleanly if already open (PID guard at `/tmp/renku-spotlight.pid`).
+  - Pressing `Alt+Space` opens Spotlight if closed and dismisses it cleanly if already open (atomic `0600` PID guard at `/boot/home/config/cache/RenkuSpotLight/spotlight.pid`).
 - **Full Localization (`.catkeys`):**
   - Zero hardcoded user-facing strings; loads installed catalogs from `/boot/system/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight/` or built-in catalogs (`en`, `fr`, `de`, `es`, `ja`) based on `LC_ALL`/`LC_MESSAGES`/`LANG` (or `--locale`).
 
@@ -85,7 +101,6 @@ This writes a native `ShortcutsSpec` entry into `/boot/home/config/settings/shor
 ```text
 Usage: renku-spotlight [options]
   --install-shortcut       Register global Alt+Space shortcut in shortcuts_settings
-  --settings               Open directly to the Excluded Directories settings panel
   --query <text>           Pre-fill the search query on startup
   --locale <locale>        Override locale (e.g. fr_FR.UTF-8, de_DE.UTF-8)
   --no-toggle              Skip single-instance toggle (allow multiple instances)
@@ -122,7 +137,7 @@ cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haik
 ## CI Pipeline
 
 GitHub Actions (`.github/workflows/ci.yml`) automatically runs on every push and pull request to `main`:
-- Full Rust unit test suite (`fuzzy`, `calc`, `i18n`, `preview`, `providers`, `settings`, `instance`, `shortcut`)
+- Full Rust unit test suite (`fuzzy`, `calc`, `devtools`, `i18n`, `quicklook`, `providers`, `bfs_query`, `frecency`, `plugins`, `settings`, `instance`, `shortcut`, `text_edit`)
 - Packaging script syntax check (`bash -n scripts/build-hpkg.sh`) and `.catkeys` catalog header validation
 
 ---
