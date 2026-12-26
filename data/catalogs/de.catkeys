@@ -12,9 +12,9 @@ Restart RenkuOS	Spotlight		RenkuOS neu starten
 No matching results	Spotlight		Keine Treffer
 Enter Open  ·  Alt+Enter Reveal in Tracker  ·  Esc Close	Spotlight		Eingabe Oeffnen  ·  Alt+Eingabe In Tracker zeigen  ·  Esc Schliessen
 Alt+Space	Spotlight		Alt+Leertaste
-Open	Spotlight		Oeffnen
+Open	Spotlight		Öffnen
 Reveal in Tracker	Spotlight		In Tracker zeigen
-Close	Spotlight		Schliessen
+Close	Spotlight		Schließen
 results	Spotlight		Treffer
 Search apps, files, or calculate...	Spotlight		Apps, Dateien suchen oder rechnen...
 FILES	Spotlight		DATEIEN
@@ -71,3 +71,4 @@ Docs	Spotlight		Dokumentation
 Process	Spotlight		Prozess
 Recent	Spotlight		Zuletzt
 Bookmark	Spotlight		Lesezeichen
+Quick Look	Spotlight	Open file in full RenkuQuickLook window	Übersicht

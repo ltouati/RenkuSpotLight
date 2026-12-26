@@ -6,14 +6,14 @@ A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in R
 
 ## Features
 
-- **Borderless RenkuOS-Authentic UI (`860×520`, centered at 21% from top):**
-  - Classic RenkuOS beveled chrome (`#D8D8D8`/`#E6E6E6`, `1px #7A7A7A` outer border + `1px #FFFFFF` inner bevel, `#336698` steel-blue selection).
+- **Borderless RenkuOS-Authentic UI (`920×580`, centered at 19% from top):**
+  - Classic RenkuOS beveled chrome (`#D8D8D8`/`#E6E6E6`, `1px #7A7A7A` outer border + `1px #FFFFFF` inner bevel, `#336698` steel-blue selection) with automatic Light and Dark mode adaptation.
   - **Moveable & Resizable:** Grab the top `12px` drag handle (or `Alt+Drag` anywhere) to move; grab the bottom-right resize grip to resize dynamically (min `560×360`).
-  - **Classic RenkuOS Vertical Scrollbar:** Appears automatically when results exceed the visible height, with clickable `^`/`v` arrows, mouse-wheel scrolling, and arrow-key auto-scroll.
-  - **Full Pointer & Keyboard Ergonomics:** Single-click a row to select, double-click to open, or click the primary **Open / Copy / Run** and **Reveal in Tracker** buttons, **Clear**, or **Esc Close**.
+  - **Classic RenkuOS Vertical Scrollbars:** Appear automatically on both the results list and the preview canvas, with clickable arrows, mouse-wheel scrolling, and arrow-key auto-scroll.
+  - **Full Pointer & Keyboard Ergonomics:** Single-click a row to select, double-click to open, press `Shift+Space` (or `Alt+Y` / **Quick Look**) to pop out a file in full `RenkuQuickLook`, or click **Open / Copy / Run**, **Reveal in Tracker**, **Clear**, or **Esc Close**.
 - **Pluggable `SearchProvider` Engine:**
   - **Applications:** Scans `/boot/system/apps`, `/boot/system/preferences`, and `/boot/home/config/apps` with case-insensitive exact > prefix > word-boundary > substring > subsequence ranking.
-  - **Files (Native Live BFS `BQuery`):** Queries mounted BFS volumes directly through a stack-allocated RAII `BQuery` + `BVolumeRoster` C-ABI bridge (zero leaked query handles, bounded hit cap, and cancellation support) with bounded 8 KiB file previews.
+  - **Files (Native Live BFS `BQuery`) + Embedded Quick Look Preview:** Queries mounted BFS volumes directly through a stack-allocated RAII `BQuery` + `BVolumeRoster` C-ABI bridge and renders rich inline previews via `renku-quicklook` (`renku_quicklook::embed`) — images/RAW/HEIC, animated GIF/WebP, SVG/SVGZ + Source, Font specimens, CSV/TSV tables + Source, multi-page PDFs with `< 1/N >` paging, formatted Markdown + Source, 150+ language syntax-highlighted code, folders, BFS attributes, and non-autoplaying audio/video cover art + metadata. Decodes run asynchronously with a 16 MiB LRU cache, 3-slot GPU atlas reclamation, 90 ms typing debounce, and 0.0% idle CPU. Press `Shift+Space` (or click **Quick Look**) to pop out into full `/boot/system/apps/RenkuQuickLook` (preserving the current PDF page) and close Spotlight.
   - **Developer & Productivity Tools (Pure Rust, zero latency):**
     - **Color Swatch & Converter:** `#336698`, `#f0a`, or `rgb(51, 102, 152)` — live beveled color swatch in the preview pane + copy Hex / CSS / Haiku `rgb_color`.
     - **Base Converter:** `0xff`, `0b101010`, `0o755`, `255 to hex`, `42 to bin`.
@@ -103,7 +103,8 @@ cargo test --target x86_64-unknown-linux-gnu
 Requires a RenkuOS/Haiku `x86_64` sysroot (see [`ltouati/renku-gpui`](https://github.com/ltouati/renku-gpui) `scripts/setup-sysroot.sh`) and `nightly-2026-11-03` (`rust-src` component):
 
 ```bash
-cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku
+cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --bin renku-spotlight
+cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --no-default-features --bin renku-spotlight-prefs
 ```
 
 ### 3. Build the `.hpkg` Package

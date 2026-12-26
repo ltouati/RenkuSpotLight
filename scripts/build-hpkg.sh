@@ -29,7 +29,8 @@ fi
 
 if [[ ! -f "$BINARY" || ! -f "$PREFS_BINARY" ]]; then
   echo "Error: binaries not found at $BINARY / $PREFS_BINARY. Build first with:" >&2
-  echo "  cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku" >&2
+  echo "  cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --bin renku-spotlight" >&2
+  echo "  cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --no-default-features --bin renku-spotlight-prefs" >&2
   exit 1
 fi
 

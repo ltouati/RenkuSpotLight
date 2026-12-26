@@ -15,7 +15,7 @@ Alt+Space	Spotlight		Alt+Espace
 Open	Spotlight		Ouvrir
 Reveal in Tracker	Spotlight		Afficher dans Tracker
 Close	Spotlight		Fermer
-results	Spotlight		resultats
+results	Spotlight		résultats
 Search apps, files, or calculate...	Spotlight		Rechercher applications, fichiers ou calculer...
 FILES	Spotlight		FICHIERS
 Settings	Spotlight		Parametres
@@ -25,7 +25,7 @@ System	Spotlight		Systeme
 Copy	Spotlight		Copier
 Run	Spotlight		Executer
 Clear	Spotlight		Effacer
-Copied	Spotlight		Copie
+Copied	Spotlight		Copié
 Excluded Directories	Spotlight		Repertoires exclus
 Directories skipped during live search.	Spotlight		Repertoires ignores lors de la recherche.
 Type a directory path to exclude (e.g. /boot/home/tmp)...	Spotlight		Saisissez un chemin a exclure (ex. /boot/home/tmp)...
@@ -71,3 +71,4 @@ Docs	Spotlight		Documentation
 Process	Spotlight		Processus
 Recent	Spotlight		Recent
 Bookmark	Spotlight		Favori
+Quick Look	Spotlight	Open file in full RenkuQuickLook window	Aperçu rapide

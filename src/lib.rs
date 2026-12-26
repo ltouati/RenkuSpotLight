@@ -12,5 +12,6 @@ pub mod instance;
 pub mod plugins;
 pub mod preview;
 pub mod providers;
+pub mod quicklook;
 pub mod settings;
 pub mod shortcut;

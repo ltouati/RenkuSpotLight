@@ -8,15 +8,21 @@ description = "Spotlight-class unified launcher and Preferences preflet for Renk
 [[bin]]
 name = "renku-spotlight"
 path = "src/main.rs"
+required-features = ["quicklook"]
 
 [[bin]]
 name = "renku-spotlight-prefs"
 path = "src/bin/renku-spotlight-prefs.rs"
 
+[features]
+default = ["quicklook"]
+quicklook = ["dep:renku-quicklook"]
+
 [dependencies]
 gpui = { version = "0.3.0", default-features = false }
 gpui-renku = { git = "https://github.com/ltouati/renku-gpui", branch = "main" }
 renku-kit = { git = "https://github.com/ltouati/renku-gpui", branch = "main" }
+renku-quicklook = { git = "https://github.com/ltouati/RenkuQuickLook", branch = "main", optional = true }
 renku-window = { git = "https://github.com/ltouati/renku-gpui", branch = "main" }
 libc = "0.2"
 serde_json = "1"

@@ -101,16 +101,21 @@ fn main() {
         RenkuPlatform::new(APP_SIGNATURE).expect("failed to initialize RenkuPlatform")
     };
 
-    let catalog = match locale_override {
-        Some(loc) => Catalog::for_locale(&loc),
+    let catalog = match &locale_override {
+        Some(loc) => Catalog::for_locale(loc),
         None => Catalog::from_environment(),
     };
+    let ql_catalog = match &locale_override {
+        Some(loc) => renku_quicklook::i18n::Catalog::for_locale(loc),
+        None => renku_quicklook::i18n::Catalog::from_environment(),
+    };
+    let async_preview = headless_frames.is_none();
     let settings = SpotlightSettings::load_default();
     let theme = HaikuTheme::from_system();
     let engine = SearchEngine::default_renku();
 
     Application::with_platform(platform).run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(860.0), px(520.0)), cx);
+        let bounds = Bounds::centered(None, size(px(920.0), px(580.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -119,7 +124,17 @@ fn main() {
             },
             move |window, cx| {
                 cx.new(|cx| {
-                    SpotlightView::new(engine, catalog, settings, theme, initial_query, window, cx)
+                    SpotlightView::new(
+                        engine,
+                        catalog,
+                        ql_catalog,
+                        settings,
+                        theme,
+                        initial_query,
+                        async_preview,
+                        window,
+                        cx,
+                    )
                 })
             },
         )

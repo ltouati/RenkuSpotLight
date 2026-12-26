@@ -7,8 +7,8 @@
 
 use gpui::{
     ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollDelta,
-    ScrollEvent, Styled, Window, div, img, px, rgb,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, RenderImage,
+    ScrollDelta, ScrollEvent, Styled, Window, div, img, px, rgb,
 };
 use renku_kit::{
     B_DARKEN_1_TINT, B_DARKEN_2_TINT, B_DARKEN_3_TINT, B_LIGHTEN_MAX_TINT, ButtonStyle,
@@ -16,18 +16,185 @@ use renku_kit::{
     renku_badge, renku_button, renku_group_frame, renku_keycap, renku_separator,
     renku_separator_vertical, renku_text_control_with_state, renku_vertical_scrollbar, tint_color,
 };
+use renku_quicklook::animated::frame_index_for_elapsed;
+use renku_quicklook::bridge::DecodedImage;
+use renku_quicklook::embed::{
+    EmbedRenderCtx, decoded_to_render_image, muted_panel_text, render_compact_tool_button,
+    render_embedded_document, render_icon_slot, render_loading_stage, viewport_mat_bg,
+};
+use renku_quicklook::format::{format_iec_bytes, format_status_location};
+use renku_quicklook::loader::{
+    AsyncLoader, LOADING_REVEAL_DELAY, PrefetchCache, PrefetchKey, should_reveal_loading_indicator,
+};
+use renku_quicklook::providers::{PreviewBody, PreviewDocument, PreviewOptions, QuickLookEngine};
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::plugins::execute_plugin_action;
 use renku_spotlight::providers::{
     ResultAction, ResultCategory, SearchEngine, SearchResult, empty_trash_dir, query_local_ipv4,
 };
+use renku_spotlight::quicklook::{
+    QUICKLOOK_BINARY_PATH, SPOTLIGHT_PREFETCH_BYTES, is_quicklook_popout_shortcut,
+    is_quicklook_previewable, preview_debounce_for_trigger, quicklook_popout_args,
+    should_request_spotlight_frame,
+};
 use renku_spotlight::settings::SpotlightSettings;
-use std::path::Path;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Instant, SystemTime};
+
+/// Cap embedded PDF rasterization for Spotlight's ~520 px pane so decodes are
+/// extra snappy while remaining razor-sharp at 1x and 2x HiDPI.
+const INLINE_PDF_RENDER_DIM: u32 = 1024;
+const MAX_INLINE_GPU_IMAGES: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InlineImageKey {
+    path: PathBuf,
+    size_bytes: u64,
+    modified: Option<SystemTime>,
+    page: usize,
+    dark_mode: bool,
+}
+
+impl InlineImageKey {
+    fn from_path(path: &Path, size_bytes: u64, page: usize, dark_mode: bool) -> Self {
+        let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        Self {
+            path: path.to_path_buf(),
+            size_bytes,
+            modified,
+            page,
+            dark_mode,
+        }
+    }
+}
+
+struct InlineImageCache {
+    capacity: usize,
+    entries: VecDeque<(InlineImageKey, Arc<RenderImage>)>,
+}
+
+impl InlineImageCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: VecDeque::with_capacity(capacity.max(1)),
+        }
+    }
+
+    fn get(&mut self, key: &InlineImageKey) -> Option<Arc<RenderImage>> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let (k, v) = self.entries.remove(pos)?;
+        let out = Arc::clone(&v);
+        self.entries.push_front((k, v));
+        Some(out)
+    }
+
+    fn insert(&mut self, key: InlineImageKey, value: Arc<RenderImage>) -> Option<Arc<RenderImage>> {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key)
+            && let Some((_, old)) = self.entries.remove(pos)
+        {
+            self.entries.push_front((key, value));
+            return Some(old);
+        }
+        let evicted = if self.entries.len() >= self.capacity {
+            self.entries.pop_back().map(|(_, v)| v)
+        } else {
+            None
+        };
+        self.entries.push_front((key, value));
+        evicted
+    }
+}
+
+struct InlinePreviewRequest {
+    path: PathBuf,
+    opts: PreviewOptions,
+}
+
+#[derive(Clone)]
+struct CachedInlinePreview {
+    document: Arc<PreviewDocument>,
+    predecoded_image: Option<Arc<RenderImage>>,
+    page: usize,
+}
+
+struct InlinePreviewPayload {
+    path: PathBuf,
+    page: usize,
+    dark_mode: bool,
+    document: Option<PreviewDocument>,
+    predecoded_image: Option<Arc<RenderImage>>,
+}
+
+struct InlineLoadingState {
+    generation: u64,
+    path: PathBuf,
+    size_label: Option<String>,
+    started_at: Instant,
+    reveal_indicator: bool,
+}
+
+impl InlineLoadingState {
+    fn is_indicator_visible(&self, has_existing_doc: bool) -> bool {
+        self.reveal_indicator
+            || should_reveal_loading_indicator(self.started_at.elapsed(), has_existing_doc)
+    }
+}
+
+/// Decodes a static preview or media cover-art/metadata summary off the UI thread.
+/// Intentionally NEVER opens a `MediaSession` so browsing search results never
+/// auto-plays audio or touches audio hardware.
+fn execute_inline_preview(
+    engine: &QuickLookEngine,
+    req: InlinePreviewRequest,
+    cancel: &AtomicBool,
+) -> InlinePreviewPayload {
+    let dark_mode = req.opts.dark_mode;
+    let doc = engine.load_preview_with_options(&req.path, req.opts, cancel);
+    if cancel.load(Ordering::Acquire) {
+        return InlinePreviewPayload {
+            path: req.path,
+            page: req.opts.page,
+            dark_mode,
+            document: None,
+            predecoded_image: None,
+        };
+    }
+    let predecoded_image = doc.as_ref().and_then(|d| {
+        let decoded: &DecodedImage = match &d.body {
+            PreviewBody::Image { image, .. } => image.as_ref(),
+            PreviewBody::AnimatedImage { frames, .. } => frames.first()?.as_ref(),
+            PreviewBody::Svg { image, .. } => image.as_ref(),
+            PreviewBody::Font { specimen, .. } => specimen.as_ref(),
+            PreviewBody::Pdf {
+                rendered: Some(img),
+                ..
+            } => img.as_ref(),
+            PreviewBody::Media {
+                cover_art: Some(art),
+                ..
+            } => art,
+            _ => return None,
+        };
+        decoded_to_render_image(decoded)
+    });
+    InlinePreviewPayload {
+        path: req.path,
+        page: req.opts.page,
+        dark_mode,
+        document: doc,
+        predecoded_image,
+    }
+}
 
 pub struct SpotlightView {
     engine: SearchEngine,
     catalog: Catalog,
+    ql_catalog: renku_quicklook::i18n::Catalog,
     settings: SpotlightSettings,
     theme: HaikuTheme,
     icons: IconCache,
@@ -36,33 +203,87 @@ pub struct SpotlightView {
     selected_index: usize,
     scrollbar: ScrollBarState,
     last_track_travel: f32,
+    preview_scrollbar: ScrollBarState,
+    preview_track_travel: f32,
     focus_handle: FocusHandle,
     status_feedback: Option<String>,
+    // Embedded Quick Look state
+    ql_engine: Arc<QuickLookEngine>,
+    ql_loader: AsyncLoader<InlinePreviewRequest, InlinePreviewPayload>,
+    async_preview: bool,
+    ql_target_path: Option<PathBuf>,
+    ql_pdf_page: usize,
+    ql_show_source: bool,
+    ql_document: Option<Arc<PreviewDocument>>,
+    ql_rendered_image: Option<Arc<RenderImage>>,
+    ql_image_cache: InlineImageCache,
+    ql_prefetch: PrefetchCache<CachedInlinePreview>,
+    ql_stale_images: Vec<Arc<RenderImage>>,
+    ql_loading: Option<InlineLoadingState>,
+    ql_debounce_seq: u64,
+    ql_anim_started_at: Instant,
+    ql_anim_frame_idx: usize,
 }
 
 impl SpotlightView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         engine: SearchEngine,
         catalog: Catalog,
+        ql_catalog: renku_quicklook::i18n::Catalog,
         settings: SpotlightSettings,
         theme: HaikuTheme,
         initial_query: String,
+        async_preview: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe_window_appearance(window, |this, _win, cx| {
+            let was_dark = this.theme.is_dark();
             this.theme = HaikuTheme::from_system();
+            if this.theme.is_dark() != was_dark {
+                this.reload_theme_sensitive_preview(cx);
+            }
             cx.notify();
         })
         .detach();
+
+        let ql_engine = Arc::new(QuickLookEngine::default_renku());
+        let worker_engine = Arc::clone(&ql_engine);
+        let (ql_loader, ql_rx) =
+            AsyncLoader::new(move |req: InlinePreviewRequest, cancel: &AtomicBool| {
+                execute_inline_preview(&worker_engine, req, cancel)
+            });
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(output) = ql_rx.recv().await {
+                let alive = this
+                    .update(cx, |view, cx| {
+                        if !output.is_prefetch
+                            && view.ql_loader.active_generation() == output.generation
+                        {
+                            view.apply_inline_payload(output.payload);
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         let input = TextInputState::new(initial_query);
         let results = engine.search_filtered(input.text(), 15, &settings);
         let focus_handle = cx.focus_handle();
         let mut scrollbar = ScrollBarState::new();
         scrollbar.update_bounds(results.len(), 6);
-        Self {
+
+        let mut view = Self {
             engine,
             catalog,
+            ql_catalog,
             settings,
             theme,
             icons: IconCache::new(),
@@ -71,12 +292,365 @@ impl SpotlightView {
             selected_index: 0,
             scrollbar,
             last_track_travel: 200.0,
+            preview_scrollbar: ScrollBarState::new(),
+            preview_track_travel: 200.0,
             focus_handle,
             status_feedback: None,
+            ql_engine,
+            ql_loader,
+            async_preview,
+            ql_target_path: None,
+            ql_pdf_page: 0,
+            ql_show_source: false,
+            ql_document: None,
+            ql_rendered_image: None,
+            ql_image_cache: InlineImageCache::new(MAX_INLINE_GPU_IMAGES),
+            ql_prefetch: PrefetchCache::new(SPOTLIGHT_PREFETCH_BYTES),
+            ql_stale_images: Vec::new(),
+            ql_loading: None,
+            ql_debounce_seq: 0,
+            ql_anim_started_at: Instant::now(),
+            ql_anim_frame_idx: 0,
+        };
+        view.sync_quicklook_selection(false, cx);
+        view
+    }
+
+    fn reload_theme_sensitive_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.ql_target_path.clone()
+            && matches!(
+                self.ql_document.as_ref().map(|d| &d.body),
+                Some(
+                    PreviewBody::Text { .. }
+                        | PreviewBody::Markdown { .. }
+                        | PreviewBody::Svg { .. }
+                        | PreviewBody::Font { .. }
+                        | PreviewBody::Table { .. }
+                )
+            )
+        {
+            self.dispatch_quicklook_load(path, self.ql_pdf_page, cx);
         }
     }
 
-    fn refresh_results(&mut self) {
+    fn clear_quicklook_preview(&mut self) {
+        self.ql_debounce_seq = self.ql_debounce_seq.wrapping_add(1);
+        self.ql_loader.cancel_current();
+        self.ql_target_path = None;
+        self.ql_pdf_page = 0;
+        self.ql_show_source = false;
+        self.ql_loading = None;
+        self.preview_scrollbar.offset = 0;
+        self.preview_scrollbar.update_bounds(0, 1);
+        if self
+            .ql_document
+            .as_deref()
+            .is_some_and(PreviewDocument::is_animated)
+            && let Some(old_anim) = self.ql_rendered_image.take()
+        {
+            self.ql_stale_images.push(old_anim);
+        } else {
+            self.ql_rendered_image = None;
+        }
+        self.ql_document = None;
+    }
+
+    fn sync_quicklook_selection(&mut self, from_typing: bool, cx: &mut Context<Self>) {
+        let preview_path = self.results.get(self.selected_index).and_then(|item| {
+            if is_quicklook_previewable(item)
+                && let ResultAction::OpenPath(ref p) = item.action
+            {
+                Some(p.clone())
+            } else {
+                None
+            }
+        });
+
+        let Some(path) = preview_path else {
+            self.clear_quicklook_preview();
+            return;
+        };
+
+        if self.ql_target_path.as_deref() == Some(path.as_path()) {
+            return;
+        }
+
+        self.ql_target_path = Some(path.clone());
+        self.ql_pdf_page = 0;
+        self.ql_show_source = false;
+        self.preview_scrollbar.offset = 0;
+        self.ql_debounce_seq = self.ql_debounce_seq.wrapping_add(1);
+        let seq = self.ql_debounce_seq;
+
+        // Instant promotion from 16 MiB LRU cache (zero debounce, zero flicker).
+        let dark_mode = self.theme.is_dark();
+        if let Some(key) = PrefetchKey::from_path(&path, 0, dark_mode, INLINE_PDF_RENDER_DIM)
+            && let Some(cached) = self.ql_prefetch.get(&key)
+        {
+            self.ql_loader.cancel_current();
+            self.apply_cached_inline_preview(cached);
+            return;
+        }
+
+        let delay = preview_debounce_for_trigger(from_typing);
+        if !self.async_preview || delay.is_zero() {
+            self.dispatch_quicklook_load(path, 0, cx);
+            return;
+        }
+
+        // Cancel any in-flight decode immediately while the user is typing and
+        // wait `TYPING_DEBOUNCE_DELAY` (90 ms) before decoding the settled hit.
+        self.ql_loader.cancel_current();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.ql_debounce_seq == seq
+                    && view.ql_target_path.as_deref() == Some(path.as_path())
+                {
+                    view.dispatch_quicklook_load(path, 0, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn dispatch_quicklook_load(&mut self, path: PathBuf, page: usize, cx: &mut Context<Self>) {
+        self.ql_pdf_page = page;
+        self.preview_scrollbar.offset = 0;
+        let dark_mode = self.theme.is_dark();
+
+        if let Some(key) = PrefetchKey::from_path(&path, page, dark_mode, INLINE_PDF_RENDER_DIM)
+            && let Some(cached) = self.ql_prefetch.get(&key)
+        {
+            self.ql_loader.cancel_current();
+            self.apply_cached_inline_preview(cached);
+            return;
+        }
+
+        let req = InlinePreviewRequest {
+            path: path.clone(),
+            opts: PreviewOptions {
+                page,
+                dark_mode,
+                render_max_dim: Some(INLINE_PDF_RENDER_DIM),
+            },
+        };
+
+        if !self.async_preview {
+            let cancel = AtomicBool::new(false);
+            let payload = execute_inline_preview(&self.ql_engine, req, &cancel);
+            self.apply_inline_payload(payload);
+            return;
+        }
+
+        let req_gen = self.ql_loader.submit(req);
+        let size_label = std::fs::metadata(&path)
+            .ok()
+            .filter(|m| !m.is_dir())
+            .map(|m| format_iec_bytes(m.len()));
+        self.ql_loading = Some(InlineLoadingState {
+            generation: req_gen,
+            path,
+            size_label,
+            started_at: Instant::now(),
+            reveal_indicator: self.ql_document.is_none(),
+        });
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOADING_REVEAL_DELAY).await;
+            let _ = this.update(cx, |view, cx| {
+                if let Some(ref mut loading) = view.ql_loading
+                    && loading.generation == req_gen
+                {
+                    loading.reveal_indicator = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn promote_inline_image(
+        &mut self,
+        d: &PreviewDocument,
+        predecoded: Option<&Arc<RenderImage>>,
+    ) -> Option<Arc<RenderImage>> {
+        if let PreviewBody::AnimatedImage { frames, .. } = &d.body {
+            return predecoded
+                .cloned()
+                .or_else(|| frames.first().and_then(|f| decoded_to_render_image(f)));
+        }
+        let (decoded, cache_page): (&DecodedImage, usize) = match &d.body {
+            PreviewBody::Image { image, .. } => (image.as_ref(), 0),
+            PreviewBody::Svg { image, .. } => (image.as_ref(), 0),
+            PreviewBody::Font { specimen, .. } => (specimen.as_ref(), 0),
+            PreviewBody::Pdf {
+                page: clamped_page,
+                rendered: Some(img),
+                ..
+            } => (img.as_ref(), *clamped_page),
+            PreviewBody::Media {
+                cover_art: Some(art),
+                ..
+            } => (art, 0),
+            _ => return None,
+        };
+        let key = InlineImageKey::from_path(&d.path, d.size_bytes, cache_page, self.theme.is_dark());
+        if let Some(hit) = self.ql_image_cache.get(&key) {
+            return Some(hit);
+        }
+        let handle = predecoded
+            .cloned()
+            .or_else(|| decoded_to_render_image(decoded))?;
+        if let Some(evicted) = self.ql_image_cache.insert(key, Arc::clone(&handle)) {
+            self.ql_stale_images.push(evicted);
+        }
+        Some(handle)
+    }
+
+    fn apply_cached_inline_preview(&mut self, cached: CachedInlinePreview) {
+        self.ql_loading = None;
+        self.ql_anim_started_at = Instant::now();
+        self.ql_anim_frame_idx = 0;
+        if self
+            .ql_document
+            .as_deref()
+            .is_some_and(PreviewDocument::is_animated)
+            && let Some(old_anim) = self.ql_rendered_image.take()
+        {
+            self.ql_stale_images.push(old_anim);
+        }
+        self.ql_rendered_image =
+            self.promote_inline_image(&cached.document, cached.predecoded_image.as_ref());
+        self.ql_pdf_page = match &cached.document.body {
+            PreviewBody::Pdf { page, .. } => *page,
+            _ => cached.page,
+        };
+        self.ql_document = Some(cached.document);
+    }
+
+    fn apply_inline_payload(&mut self, payload: InlinePreviewPayload) {
+        self.ql_loading = None;
+        self.ql_anim_started_at = Instant::now();
+        self.ql_anim_frame_idx = 0;
+        if self
+            .ql_document
+            .as_deref()
+            .is_some_and(PreviewDocument::is_animated)
+            && let Some(old_anim) = self.ql_rendered_image.take()
+        {
+            self.ql_stale_images.push(old_anim);
+        }
+        let doc = payload.document;
+        self.ql_rendered_image = doc
+            .as_ref()
+            .and_then(|d| self.promote_inline_image(d, payload.predecoded_image.as_ref()));
+        let effective_page = match doc.as_ref().map(|d| &d.body) {
+            Some(PreviewBody::Pdf { page, .. }) => *page,
+            _ => payload.page,
+        };
+        self.ql_pdf_page = effective_page;
+        let doc_arc = doc.map(Arc::new);
+        if let Some(ref d) = doc_arc
+            && let Some(key) = PrefetchKey::from_path(
+                &d.path,
+                effective_page,
+                payload.dark_mode,
+                INLINE_PDF_RENDER_DIM,
+            )
+        {
+            let base = d.estimated_memory_bytes();
+            let mem = if payload.predecoded_image.is_some() {
+                base.saturating_mul(2)
+            } else {
+                base
+            };
+            self.ql_prefetch.insert(
+                key,
+                CachedInlinePreview {
+                    document: Arc::clone(d),
+                    predecoded_image: payload.predecoded_image,
+                    page: effective_page,
+                },
+                mem,
+            );
+        }
+        let _ = payload.path;
+        self.ql_document = doc_arc;
+    }
+
+    fn advance_inline_animation(&mut self) {
+        let Some(doc) = self.ql_document.as_deref() else {
+            return;
+        };
+        let PreviewBody::AnimatedImage {
+            frames, delays_ms, ..
+        } = &doc.body
+        else {
+            return;
+        };
+        if frames.len() <= 1 {
+            return;
+        }
+        let elapsed_ms = self.ql_anim_started_at.elapsed().as_millis() as u64;
+        let next_idx = frame_index_for_elapsed(delays_ms, elapsed_ms).min(frames.len() - 1);
+        if next_idx != self.ql_anim_frame_idx
+            && let Some(next_handle) = decoded_to_render_image(&frames[next_idx])
+        {
+            if let Some(prev) = self.ql_rendered_image.replace(next_handle) {
+                self.ql_stale_images.push(prev);
+            }
+            self.ql_anim_frame_idx = next_idx;
+        }
+    }
+
+    fn step_inline_pdf_page(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(doc) = self.ql_document.as_deref() else {
+            return;
+        };
+        let PreviewBody::Pdf { total_pages, .. } = &doc.body else {
+            return;
+        };
+        if *total_pages <= 1 {
+            return;
+        }
+        let next =
+            (self.ql_pdf_page as isize + delta).clamp(0, (*total_pages - 1) as isize) as usize;
+        if next != self.ql_pdf_page
+            && let Some(path) = self.ql_target_path.clone()
+        {
+            self.dispatch_quicklook_load(path, next, cx);
+        }
+    }
+
+    fn popout_quicklook(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.results.get(idx) else {
+            return;
+        };
+        if !is_quicklook_previewable(item) {
+            return;
+        }
+        let ResultAction::OpenPath(ref path) = item.action else {
+            return;
+        };
+        let page = if self.ql_target_path.as_deref() == Some(path.as_path()) {
+            self.ql_pdf_page
+        } else {
+            0
+        };
+        let args = quicklook_popout_args(path, page);
+        self.ql_loader.cancel_current();
+        let bin = if Path::new(QUICKLOOK_BINARY_PATH).exists() {
+            QUICKLOOK_BINARY_PATH
+        } else {
+            "renku-quicklook"
+        };
+        let _ = Command::new(bin).args(&args).spawn();
+        cx.quit();
+    }
+
+    fn refresh_results(&mut self, from_typing: bool, cx: &mut Context<Self>) {
         self.results = self
             .engine
             .search_filtered(self.input.text(), 15, &self.settings);
@@ -85,18 +659,21 @@ impl SpotlightView {
         self.scrollbar
             .update_bounds(self.results.len(), self.scrollbar.visible_items.max(1));
         self.status_feedback = None;
+        self.sync_quicklook_selection(from_typing, cx);
     }
 
-    fn move_selection(&mut self, delta: isize) {
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.results.is_empty() {
             self.selected_index = 0;
             self.scrollbar.offset = 0;
+            self.clear_quicklook_preview();
             return;
         }
         let len = self.results.len() as isize;
         let next = (self.selected_index as isize + delta).rem_euclid(len);
         self.selected_index = next as usize;
         self.scrollbar.ensure_visible(self.selected_index);
+        self.sync_quicklook_selection(false, cx);
     }
 
     fn execute_index(&mut self, idx: usize, reveal_in_tracker: bool, cx: &mut Context<Self>) {
@@ -157,6 +734,7 @@ impl SpotlightView {
                     };
                     next.apply_to_system();
                     self.theme = next;
+                    self.reload_theme_sensitive_preview(cx);
                     let label = if self.theme.is_dark() {
                         "Dark Mode"
                     } else {
@@ -317,13 +895,24 @@ impl SpotlightView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let mods = &event.keystroke.modifiers;
+        if is_quicklook_popout_shortcut(
+            event.keystroke.key.as_str(),
+            mods.shift,
+            mods.alt,
+            mods.control,
+            mods.platform,
+        ) {
+            self.popout_quicklook(self.selected_index, cx);
+            return;
+        }
         match event.keystroke.key.as_str() {
             "up" => {
-                self.move_selection(-1);
+                self.move_selection(-1, cx);
                 cx.notify();
             }
             "down" => {
-                self.move_selection(1);
+                self.move_selection(1, cx);
                 cx.notify();
             }
             "left" => {
@@ -336,29 +925,32 @@ impl SpotlightView {
             }
             "backspace" => {
                 if self.input.backspace() {
-                    self.refresh_results();
+                    self.refresh_results(true, cx);
                 }
                 cx.notify();
             }
             "delete" => {
                 if self.input.delete() {
-                    self.refresh_results();
+                    self.refresh_results(true, cx);
                 }
                 cx.notify();
             }
             "enter" => {
-                let reveal = event.keystroke.modifiers.alt || event.keystroke.modifiers.platform;
+                let reveal = mods.alt || mods.platform;
                 self.execute_index(self.selected_index, reveal, cx);
                 cx.notify();
             }
-            "escape" => cx.quit(),
+            "escape" => {
+                self.ql_loader.cancel_current();
+                cx.quit();
+            }
             _ => {
                 if let Some(ch) = &event.keystroke.key_char
-                    && !event.keystroke.modifiers.control
-                    && !event.keystroke.modifiers.alt
+                    && !mods.control
+                    && !mods.alt
                 {
                     self.input.insert_str(ch);
-                    self.refresh_results();
+                    self.refresh_results(true, cx);
                     cx.notify();
                 }
             }
@@ -384,6 +976,25 @@ impl SpotlightView {
         }
     }
 
+    fn on_preview_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dy = match event.delta {
+            ScrollDelta::Lines(p) => p.y,
+            ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
+        };
+        if dy > 0.1 {
+            self.preview_scrollbar.scroll_by(-3);
+            cx.notify();
+        } else if dy < -0.1 {
+            self.preview_scrollbar.scroll_by(3);
+            cx.notify();
+        }
+    }
+
     fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -393,6 +1004,16 @@ impl SpotlightView {
         if self.scrollbar.is_dragging() {
             let y = f32::from(event.position.y);
             if self.scrollbar.drag_to(y, self.last_track_travel) {
+                cx.notify();
+            }
+            return;
+        }
+        if self.preview_scrollbar.is_dragging() {
+            let y = f32::from(event.position.y);
+            if self
+                .preview_scrollbar
+                .drag_to(y, self.preview_track_travel)
+            {
                 cx.notify();
             }
         }
@@ -406,6 +1027,10 @@ impl SpotlightView {
     ) {
         if self.scrollbar.is_dragging() {
             self.scrollbar.end_drag();
+            cx.notify();
+        }
+        if self.preview_scrollbar.is_dragging() {
+            self.preview_scrollbar.end_drag();
             cx.notify();
         }
     }
@@ -559,6 +1184,7 @@ impl SpotlightView {
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _win, cx| {
                                 this.selected_index = idx;
+                                this.sync_quicklook_selection(false, cx);
                                 if ev.click_count >= 2 {
                                     let reveal = ev.modifiers.alt || ev.modifiers.platform;
                                     this.execute_index(idx, reveal, cx);
@@ -643,7 +1269,353 @@ impl SpotlightView {
         container
     }
 
-    fn render_preview_pane(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_preview_pane(
+        &mut self,
+        pane_w: f32,
+        pane_h: f32,
+        show_loading: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let Some(selected) = self.results.get(self.selected_index).cloned() else {
+            let m = self.theme.metrics();
+            return div()
+                .flex_1()
+                .h_full()
+                .bg(rgb(self.theme.doc_bg))
+                .p(px(m.window_spacing + 4.0))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .text_size(px(m.plain_font))
+                        .text_color(rgb(muted_panel_text(&self.theme)))
+                        .child(self.catalog.tr("No matching results").to_string()),
+                );
+        };
+
+        if is_quicklook_previewable(&selected)
+            && let ResultAction::OpenPath(ref file_path) = selected.action
+        {
+            return self.render_quicklook_preview_pane(
+                &selected,
+                file_path,
+                pane_w,
+                pane_h,
+                show_loading,
+                cx,
+            );
+        }
+
+        self.render_standard_preview_pane(&selected, cx)
+    }
+
+    fn render_quicklook_preview_pane(
+        &mut self,
+        selected: &SearchResult,
+        file_path: &Path,
+        pane_w: f32,
+        pane_h: f32,
+        show_loading: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let m = self.theme.metrics();
+        let selected_idx = self.selected_index;
+        let border_col = tint_color(self.theme.panel_bg, B_DARKEN_2_TINT);
+        let mat_bg = viewport_mat_bg(&self.theme);
+        let muted_fg = muted_panel_text(&self.theme);
+
+        let header_icon = self.icons.get_or_load(file_path, 24);
+        let file_name = selected.title.clone();
+        let subtitle = if show_loading {
+            self.ql_loading
+                .as_ref()
+                .and_then(|l| l.size_label.clone())
+                .unwrap_or_else(|| self.ql_catalog.tr("Loading…").to_string())
+        } else {
+            self.ql_document
+                .as_ref()
+                .map(|d| d.toolbar_subtitle(&self.ql_catalog))
+                .unwrap_or_else(|| format_status_location(file_path))
+        };
+
+        let has_source_toggle = !show_loading
+            && self
+                .ql_document
+                .as_deref()
+                .is_some_and(PreviewDocument::has_source_toggle);
+        let pdf_pages = if !show_loading {
+            self.ql_document.as_deref().and_then(|d| match &d.body {
+                PreviewBody::Pdf {
+                    page, total_pages, ..
+                } if *total_pages > 1 => Some((*page, *total_pages)),
+                _ => None,
+            })
+        } else {
+            None
+        };
+
+        let mut hdr_controls = div().flex().flex_row().items_center().gap(px(4.0));
+        if has_source_toggle {
+            let toggle_label = if self.ql_show_source {
+                self.ql_catalog.tr("Preview").to_string()
+            } else {
+                self.ql_catalog.tr("Source").to_string()
+            };
+            hdr_controls = hdr_controls.child(renku_button(
+                &self.theme,
+                toggle_label,
+                ButtonStyle::Compact,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.ql_show_source = !this.ql_show_source;
+                    this.preview_scrollbar.offset = 0;
+                    cx.notify();
+                }),
+            ));
+        }
+        if let Some((cur_page, total_pages)) = pdf_pages {
+            hdr_controls = hdr_controls.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(render_compact_tool_button(
+                        &self.theme,
+                        24.0,
+                        div().child("<"),
+                        cx.listener(|this, _ev, _win, cx| {
+                            this.step_inline_pdf_page(-1, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .px(px(5.0))
+                            .whitespace_nowrap()
+                            .text_size(px(m.sub_font))
+                            .text_color(rgb(muted_fg))
+                            .child(format!("{}/{total_pages}", cur_page + 1)),
+                    )
+                    .child(render_compact_tool_button(
+                        &self.theme,
+                        24.0,
+                        div().child(">"),
+                        cx.listener(|this, _ev, _win, cx| {
+                            this.step_inline_pdf_page(1, cx);
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+
+        // Viewport dimensions inside the Preview-First pane:
+        // header (50px) + action bar (46px) + vertical padding/frames (~22px)
+        let vp_w = (pane_w - 22.0).max(200.0);
+        let vp_h = (pane_h - 118.0).max(160.0);
+
+        let content_el: gpui::Div = if show_loading
+            && let Some((lpath, started_at)) = self
+                .ql_loading
+                .as_ref()
+                .map(|l| (l.path.clone(), l.started_at))
+        {
+            let mut rctx = EmbedRenderCtx {
+                theme: &self.theme,
+                catalog: &self.ql_catalog,
+                icons: &mut self.icons,
+                scrollbar: &mut self.preview_scrollbar,
+            };
+            render_loading_stage(&mut rctx, &lpath, started_at)
+        } else if let Some(doc) = self.ql_document.clone() {
+            let rendered_img = self.ql_rendered_image.clone();
+            let anim_idx = self.ql_anim_frame_idx;
+            let show_src = self.ql_show_source;
+            let mut rctx = EmbedRenderCtx {
+                theme: &self.theme,
+                catalog: &self.ql_catalog,
+                icons: &mut self.icons,
+                scrollbar: &mut self.preview_scrollbar,
+            };
+            render_embedded_document(
+                &mut rctx,
+                &doc,
+                rendered_img,
+                anim_idx,
+                show_src,
+                (vp_w, vp_h),
+            )
+        } else {
+            self.preview_scrollbar.update_bounds(0, 1);
+            div().size_full().bg(rgb(mat_bg))
+        };
+
+        let mut scroll_inner = div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .border_1()
+            .border_color(rgb(border_col))
+            .on_scroll(cx.listener(Self::on_preview_scroll))
+            .child(div().flex_1().h_full().overflow_hidden().child(content_el));
+
+        if self.preview_scrollbar.is_scrollable() {
+            let arrow_count = if self.theme.double_arrows { 4.0 } else { 2.0 };
+            let track_h = (vp_h - arrow_count * m.scrollbar_breadth).max(m.min_knob_size);
+            let (_, _, travel) = self.preview_scrollbar.thumb_geometry(
+                track_h,
+                self.theme.proportional_scrollbar,
+                m.min_knob_size,
+            );
+            self.preview_track_travel = travel;
+
+            let entity = cx.entity().clone();
+            let entity_page = entity.clone();
+            scroll_inner = scroll_inner.child(renku_vertical_scrollbar(
+                &self.theme,
+                &self.preview_scrollbar,
+                vp_h,
+                move |delta, _win, app| {
+                    entity.update(app, |this, cx| {
+                        this.preview_scrollbar.scroll_by(delta);
+                        cx.notify();
+                    });
+                },
+                move |delta, _win, app| {
+                    entity_page.update(app, |this, cx| {
+                        this.preview_scrollbar.scroll_by(delta);
+                        cx.notify();
+                    });
+                },
+                cx.listener(|this, ev: &MouseDownEvent, _win, cx| {
+                    this.preview_scrollbar.begin_drag(f32::from(ev.position.y));
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let actions_row = div()
+            .w_full()
+            .h(px(46.0))
+            .flex_shrink_0()
+            .px(px(10.0))
+            .bg(rgb(self.theme.panel_bg))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(8.0))
+            .child(renku_button(
+                &self.theme,
+                self.catalog.tr("Quick Look"),
+                ButtonStyle::Compact,
+                cx.listener(move |this, _ev, _win, cx| {
+                    this.popout_quicklook(selected_idx, cx);
+                }),
+            ))
+            .child(renku_button(
+                &self.theme,
+                self.catalog.tr("Reveal in Tracker"),
+                ButtonStyle::Compact,
+                cx.listener(move |this, _ev, _win, cx| {
+                    this.execute_index(selected_idx, true, cx);
+                    cx.notify();
+                }),
+            ))
+            .child(renku_button(
+                &self.theme,
+                self.catalog.tr("Open"),
+                ButtonStyle::Default,
+                cx.listener(move |this, _ev, _win, cx| {
+                    this.execute_index(selected_idx, false, cx);
+                    cx.notify();
+                }),
+            ));
+
+        div()
+            .flex_1()
+            .h_full()
+            .bg(rgb(self.theme.panel_bg))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            // Compact Preview-First Header
+            .child(
+                div()
+                    .w_full()
+                    .h(px(50.0))
+                    .flex_shrink_0()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .bg(rgb(self.theme.panel_bg))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(render_icon_slot(
+                                header_icon,
+                                24.0,
+                                self.theme.control_highlight,
+                                "F",
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_size(px(m.plain_font))
+                                            .text_color(rgb(self.theme.panel_text))
+                                            .child(file_name),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_size(px(m.sub_font))
+                                            .text_color(rgb(muted_fg))
+                                            .child(subtitle),
+                                    ),
+                            ),
+                    )
+                    .child(hdr_controls),
+            )
+            // Recessed Quick Look Canvas (~75% of right pane)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .px(px(8.0))
+                    .pb(px(4.0))
+                    .overflow_hidden()
+                    .child(recessed_outer_frame(&self.theme, true, scroll_inner)),
+            )
+            // Compact Action Bar
+            .child(actions_row)
+    }
+
+    fn render_standard_preview_pane(
+        &mut self,
+        selected: &SearchResult,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let m = self.theme.metrics();
         let doc_bg = self.theme.doc_bg;
         let doc_text = self.theme.doc_text;
@@ -657,15 +1629,6 @@ impl SpotlightView {
             .flex_col()
             .gap(px(m.item_spacing))
             .overflow_hidden();
-
-        let Some(selected) = self.results.get(self.selected_index).cloned() else {
-            return pane.child(
-                div()
-                    .text_size(px(m.plain_font))
-                    .text_color(rgb(tint_color(doc_text, 0.55)))
-                    .child(self.catalog.tr("No matching results").to_string()),
-            );
-        };
 
         let heading = self.catalog.tr(&selected.detail_heading).to_string();
         let selected_idx = self.selected_index;
@@ -863,13 +1826,39 @@ impl Render for SpotlightView {
         if !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
         }
-        window.request_animation_frame();
+        self.advance_inline_animation();
+        for old in self.ql_stale_images.drain(..) {
+            let _ = window.drop_image(old);
+        }
+
+        let has_existing_doc = self.ql_document.is_some();
+        let show_loading = self
+            .ql_loading
+            .as_ref()
+            .is_some_and(|l| l.is_indicator_visible(has_existing_doc));
+        let is_animated_active = !show_loading
+            && self
+                .ql_document
+                .as_deref()
+                .is_some_and(PreviewDocument::is_animated);
+        if should_request_spotlight_frame(is_animated_active, show_loading) {
+            window.request_animation_frame();
+        }
 
         let m = self.theme.metrics();
-        let vp_h = f32::from(window.viewport_size().height);
+        let vp_size = window.viewport_size();
+        let vp_w = f32::from(vp_size.width).max(640.0);
+        let vp_h = f32::from(vp_size.height).max(360.0);
         let list_h = (vp_h - 120.0).max(160.0);
-        let visible_rows = (((list_h - (m.sub_font + 22.0)) / m.list_row_height).floor() as usize).max(3);
+        let right_w = (vp_w - 394.0).max(240.0);
+        let visible_rows =
+            (((list_h - (m.sub_font + 22.0)) / m.list_row_height).floor() as usize).max(3);
         self.scrollbar.update_bounds(self.results.len(), visible_rows);
+
+        let selected_previewable = self
+            .results
+            .get(self.selected_index)
+            .is_some_and(is_quicklook_previewable);
 
         let panel_bg = self.theme.panel_bg;
         let outer_border = tint_color(panel_bg, B_DARKEN_3_TINT);
@@ -884,7 +1873,7 @@ impl Render for SpotlightView {
                 ButtonStyle::Compact,
                 cx.listener(|this, _ev, _win, cx| {
                     this.input.clear();
-                    this.refresh_results();
+                    this.refresh_results(false, cx);
                     cx.notify();
                 }),
             ))
@@ -893,7 +1882,7 @@ impl Render for SpotlightView {
         };
 
         let left = self.render_results_list(list_h, cx);
-        let right = self.render_preview_pane(cx);
+        let right = self.render_preview_pane(right_w, list_h, show_loading, cx);
 
         div()
             .track_focus(&self.focus_handle)
@@ -978,8 +1967,8 @@ impl Render for SpotlightView {
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .child(
-                                div()
+                            .child({
+                                let mut footer_hints = div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
@@ -998,7 +1987,34 @@ impl Render for SpotlightView {
                                                     .text_color(rgb(self.theme.panel_text))
                                                     .child(self.catalog.tr("Open").to_string()),
                                             ),
-                                    )
+                                    );
+                                if selected_previewable {
+                                    let idx = self.selected_index;
+                                    footer_hints = footer_hints.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _ev, _win, cx| {
+                                                    this.popout_quicklook(idx, cx);
+                                                }),
+                                            )
+                                            .child(renku_keycap(&self.theme, "Shift+Space"))
+                                            .child(
+                                                div()
+                                                    .pb(px(3.0))
+                                                    .text_size(px(m.sub_font))
+                                                    .text_color(rgb(self.theme.panel_text))
+                                                    .child(
+                                                        self.catalog.tr("Quick Look").to_string(),
+                                                    ),
+                                            ),
+                                    );
+                                }
+                                footer_hints
                                     .child(
                                         div()
                                             .flex()
@@ -1026,7 +2042,8 @@ impl Render for SpotlightView {
                                             .gap(px(6.0))
                                             .on_mouse_down(
                                                 MouseButton::Left,
-                                                cx.listener(|_this, _ev, _win, cx| {
+                                                cx.listener(|this, _ev, _win, cx| {
+                                                    this.ql_loader.cancel_current();
                                                     cx.quit();
                                                 }),
                                             )
@@ -1038,8 +2055,8 @@ impl Render for SpotlightView {
                                                     .text_color(rgb(self.theme.panel_text))
                                                     .child(self.catalog.tr("Close").to_string()),
                                             ),
-                                    ),
-                            )
+                                    )
+                            })
                             .child(
                                 div()
                                     .flex()
