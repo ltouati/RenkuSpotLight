@@ -752,13 +752,7 @@ impl SpotlightView {
                 match execute_system_command(cmd, &item.title, &self.catalog) {
                     CommandOutcome::Quit => cx.quit(),
                     CommandOutcome::ToggleTheme => {
-                        let next = if self.theme.is_dark() {
-                            HaikuTheme::light()
-                        } else {
-                            HaikuTheme::dark()
-                        };
-                        next.apply_to_system();
-                        self.theme = next;
+                        self.theme = HaikuTheme::toggle_system_light_dark(self.theme.is_dark());
                         self.reload_theme_sensitive_preview(cx);
                         let label = if self.theme.is_dark() {
                             "Dark Mode"
