@@ -27,6 +27,8 @@ use renku_spotlight::shortcut;
 use std::process::Command;
 
 const PREFS_SIGNATURE: &str = "application/x-vnd.RenkuOS-SpotlightPrefs";
+const PREFS_WINDOW_WIDTH: f32 = 760.0;
+const PREFS_WINDOW_HEIGHT: f32 = 590.0;
 const LIST_FRAME_BORDER_PX: f32 = 4.0;
 
 /// Computes the exact vertical chrome consumed around the Excluded Directories
@@ -40,6 +42,7 @@ fn privacy_chrome_height(m: &ControlLookMetrics, has_feedback: bool) -> f32 {
     let sep_h = 2.0;
     let bottom_row_h = m.button_height;
     let gaps_h = 40.0; // 4 * 10px vertical gaps inside tab content
+    let safety_margin = 8.0;
     let feedback_h = if has_feedback {
         (m.sub_font * 1.45 + 18.0 + 8.0).ceil()
     } else {
@@ -53,6 +56,7 @@ fn privacy_chrome_height(m: &ControlLookMetrics, has_feedback: bool) -> f32 {
         + sep_h
         + bottom_row_h
         + gaps_h
+        + safety_margin
         + feedback_h
 }
 
@@ -814,7 +818,11 @@ fn main() {
     let theme = HaikuTheme::from_system();
 
     Application::with_platform(platform).run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(740.0), px(530.0)), cx);
+        let bounds = Bounds::centered(
+            None,
+            size(px(PREFS_WINDOW_WIDTH), px(PREFS_WINDOW_HEIGHT)),
+            cx,
+        );
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -842,37 +850,40 @@ mod tests {
             let mut theme = HaikuTheme::light();
             theme.plain_font_size = font_size;
             let m = theme.metrics();
-            for has_feedback in [false, true] {
-                let vp_h = 530.0_f32;
-                let box_h = privacy_list_box_height(vp_h, &m, has_feedback);
-                assert!(
-                    privacy_chrome_height(&m, has_feedback) + box_h <= vp_h + 0.5,
-                    "chrome + list box overflowed viewport at font={font_size}, feedback={has_feedback}"
-                );
-
-                let inner_h = (box_h - LIST_FRAME_BORDER_PX).max(60.0);
-                let row_h = m.plain_font + 20.0;
-                let visible_rows = (inner_h / row_h).floor().max(1.0) as usize;
-                assert!(
-                    (visible_rows as f32) * row_h <= inner_h + 0.01,
-                    "rendered rows overflow list box at font={font_size}"
-                );
-
-                let mut sb = ScrollBarState::with_bounds(12, visible_rows);
-                let arrow_count = if theme.double_arrows { 4.0 } else { 2.0 };
-                let track_h = (inner_h - arrow_count * m.scrollbar_breadth).max(m.min_knob_size);
-                for offset in 0..=sb.max_offset() {
-                    sb.offset = offset;
-                    let (thumb_top, thumb_h, _travel) = sb.thumb_geometry(
-                        track_h,
-                        theme.proportional_scrollbar,
-                        m.min_knob_size,
-                    );
-                    let scrollbar_total = arrow_count * m.scrollbar_breadth + thumb_top + thumb_h;
+            for vp_h in [530.0_f32, PREFS_WINDOW_HEIGHT] {
+                for has_feedback in [false, true] {
+                    let box_h = privacy_list_box_height(vp_h, &m, has_feedback);
                     assert!(
-                        scrollbar_total <= inner_h + 0.5,
-                        "scrollbar expanded past inner_h ({scrollbar_total} > {inner_h}) at font={font_size}, offset={offset}"
+                        privacy_chrome_height(&m, has_feedback) + box_h <= vp_h + 0.5,
+                        "chrome + list box overflowed viewport at font={font_size}, vp_h={vp_h}, feedback={has_feedback}"
                     );
+
+                    let inner_h = (box_h - LIST_FRAME_BORDER_PX).max(60.0);
+                    let row_h = m.plain_font + 20.0;
+                    let visible_rows = (inner_h / row_h).floor().max(1.0) as usize;
+                    assert!(
+                        (visible_rows as f32) * row_h <= inner_h + 0.01,
+                        "rendered rows overflow list box at font={font_size}"
+                    );
+
+                    let mut sb = ScrollBarState::with_bounds(12, visible_rows);
+                    let arrow_count = if theme.double_arrows { 4.0 } else { 2.0 };
+                    let track_h =
+                        (inner_h - arrow_count * m.scrollbar_breadth).max(m.min_knob_size);
+                    for offset in 0..=sb.max_offset() {
+                        sb.offset = offset;
+                        let (thumb_top, thumb_h, _travel) = sb.thumb_geometry(
+                            track_h,
+                            theme.proportional_scrollbar,
+                            m.min_knob_size,
+                        );
+                        let scrollbar_total =
+                            arrow_count * m.scrollbar_breadth + thumb_top + thumb_h;
+                        assert!(
+                            scrollbar_total <= inner_h + 0.5,
+                            "scrollbar expanded past inner_h ({scrollbar_total} > {inner_h}) at font={font_size}, offset={offset}"
+                        );
+                    }
                 }
             }
         }
