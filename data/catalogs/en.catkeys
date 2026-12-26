@@ -44,3 +44,29 @@ Browse...	Spotlight		Browse...
 Select Folder to Exclude	Spotlight		Select Folder to Exclude
 Settings saved.	Spotlight		Settings saved.
 Plugins	Spotlight		Plugins
+Try a different search	Spotlight		Try a different search
+Use a shorter keyword, or filter with kind:pdf or in:Desktop	Spotlight		Use a shorter keyword, or filter with kind:pdf or in:Desktop
+Capture · Open Screenshot utility	Spotlight		Capture · Open Screenshot utility
+Capture · Silent delayed screenshot (3 seconds)	Spotlight		Capture · Silent delayed screenshot (3 seconds)
+Folder · Open /boot/home in Tracker	Spotlight		Folder · Open /boot/home in Tracker
+Folder · Open /boot/home/Desktop in Tracker	Spotlight		Folder · Open /boot/home/Desktop in Tracker
+Folder · Open /boot/home/Desktop/Trash in Tracker	Spotlight		Folder · Open /boot/home/Desktop/Trash in Tracker
+Files · Permanently delete items in Trash	Spotlight		Files · Permanently delete items in Trash
+Appearance · Switch between Light and Dark Mode	Spotlight		Appearance · Switch between Light and Dark Mode
+Network · Copy active IPv4 address to clipboard	Spotlight		Network · Copy active IPv4 address to clipboard
+Packages · Run pkgman full-sync in Terminal	Spotlight		Packages · Run pkgman full-sync in Terminal
+Packages · Browse and install RenkuOS software	Spotlight		Packages · Browse and install RenkuOS software
+System · Inspect CPU, memory, and disk usage	Spotlight		System · Inspect CPU, memory, and disk usage
+System · Launch a new Terminal window	Spotlight		System · Launch a new Terminal window
+Desktop · Quit and relaunch Tracker cleanly	Spotlight		Desktop · Quit and relaunch Tracker cleanly
+Desktop · Quit and relaunch Deskbar cleanly	Spotlight		Desktop · Quit and relaunch Deskbar cleanly
+Session · Activate screen blanker / lock	Spotlight		Session · Activate screen blanker / lock
+Preferences · Excluded directories, plugins, shortcut	Spotlight		Preferences · Excluded directories, plugins, shortcut
+Preferences · Appearance, Colors, Fonts, Compositor	Spotlight		Preferences · Appearance, Colors, Fonts, Compositor
+Preferences · Configure Wi-Fi, Ethernet, and DNS	Spotlight		Preferences · Configure Wi-Fi, Ethernet, and DNS
+Preferences · Monitor resolution and refresh rate	Spotlight		Preferences · Monitor resolution and refresh rate
+Preferences · Audio output volume and alerts	Spotlight		Preferences · Audio output volume and alerts
+Preferences · Pair and manage Bluetooth devices	Spotlight		Preferences · Pair and manage Bluetooth devices
+Preferences · Manage global hotkeys and bindings	Spotlight		Preferences · Manage global hotkeys and bindings
+Power · Reboot system cleanly	Spotlight		Power · Reboot system cleanly
+Power · Power off system cleanly	Spotlight		Power · Power off system cleanly

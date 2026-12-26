@@ -5,11 +5,11 @@ FILES & BFS QUERIES	Spotlight		FICHIERS ET REQUETES BFS
 CALCULATOR	Spotlight		CALCULATRICE
 ACTIONS	Spotlight		ACTIONS
 Toggle Light / Dark Mode	Spotlight		Basculer mode clair / sombre
-Open System Settings	Spotlight		Ouvrir les parametres systeme
-Lock Screen	Spotlight		Verrouiller l'ecran
+Open System Settings	Spotlight		Ouvrir les paramètres système
+Lock Screen	Spotlight		Verrouiller l'écran
 Sleep System	Spotlight		Mettre en veille
-Restart RenkuOS	Spotlight		Redemarrer RenkuOS
-No matching results	Spotlight		Aucun resultat trouve
+Restart RenkuOS	Spotlight		Redémarrer RenkuOS
+No matching results	Spotlight		Aucun résultat trouvé
 Enter Open  ·  Alt+Enter Reveal in Tracker  ·  Esc Close	Spotlight		Entree Ouvrir  ·  Alt+Entree Afficher dans Tracker  ·  Echap Fermer
 Alt+Space	Spotlight		Alt+Espace
 Open	Spotlight		Ouvrir
@@ -18,12 +18,12 @@ Close	Spotlight		Fermer
 results	Spotlight		résultats
 Search apps, files, or calculate...	Spotlight		Rechercher applications, fichiers ou calculer...
 FILES	Spotlight		FICHIERS
-Settings	Spotlight		Parametres
+Settings	Spotlight		Paramètres
 Application	Spotlight		Application
 Calculator	Spotlight		Calculatrice
-System	Spotlight		Systeme
+System	Spotlight		Système
 Copy	Spotlight		Copier
-Run	Spotlight		Executer
+Run	Spotlight		Exécuter
 Clear	Spotlight		Effacer
 Copied	Spotlight		Copié
 Excluded Directories	Spotlight		Répertoires exclus
@@ -39,28 +39,28 @@ Plugin	Spotlight		Extension
 Light Mode	Spotlight		Mode clair
 Dark Mode	Spotlight		Mode sombre
 Open Terminal	Spotlight		Ouvrir Terminal
-Spotlight Preferences	Spotlight		Preferences Spotlight
-Start Screen Saver	Spotlight		Lancer l'economiseur d'ecran
+Spotlight Preferences	Spotlight		Préférences Spotlight
+Start Screen Saver	Spotlight		Lancer l'économiseur d'écran
 Empty Trash	Spotlight		Vider la corbeille
-Shut Down RenkuOS	Spotlight		Eteindre RenkuOS
-Trash emptied	Spotlight		Corbeille videe
-Trash is already empty	Spotlight		La corbeille est deja vide
-Take Screenshot	Spotlight		Prendre une capture d'ecran
-Screenshot in 3s	Spotlight		Capture d'ecran dans 3s
+Shut Down RenkuOS	Spotlight		Éteindre RenkuOS
+Trash emptied	Spotlight		Corbeille vidée
+Trash is already empty	Spotlight		La corbeille est déjà vide
+Take Screenshot	Spotlight		Prendre une capture d'écran
+Screenshot in 3s	Spotlight		Capture d'écran dans 3 s
 Open Home Folder	Spotlight		Ouvrir le dossier personnel
 Open Desktop	Spotlight		Ouvrir le Bureau
 Open Trash	Spotlight		Ouvrir la corbeille
 Copy Local IP Address	Spotlight		Copier l'adresse IP locale
-No active IPv4 address found	Spotlight		Aucune adresse IPv4 active trouvee
-Check System Updates	Spotlight		Verifier les mises a jour systeme
+No active IPv4 address found	Spotlight		Aucune adresse IPv4 active trouvée
+Check System Updates	Spotlight		Vérifier les mises à jour système
 Open HaikuDepot	Spotlight		Ouvrir HaikuDepot
-Open Activity Monitor	Spotlight		Ouvrir le moniteur d'activite
-Restart Tracker	Spotlight		Redemarrer Tracker
-Restart Deskbar	Spotlight		Redemarrer Deskbar
-Network / Wi-Fi Settings	Spotlight		Parametres reseau / Wi-Fi
-Display & Resolution Settings	Spotlight		Parametres d'affichage et resolution
-Sound Settings	Spotlight		Parametres audio
-Bluetooth Settings	Spotlight		Parametres Bluetooth
+Open Activity Monitor	Spotlight		Ouvrir le moniteur d'activité
+Restart Tracker	Spotlight		Redémarrer Tracker
+Restart Deskbar	Spotlight		Redémarrer Deskbar
+Network / Wi-Fi Settings	Spotlight		Paramètres réseau / Wi-Fi
+Display & Resolution Settings	Spotlight		Paramètres d'affichage et résolution
+Sound Settings	Spotlight		Paramètres audio
+Bluetooth Settings	Spotlight		Paramètres Bluetooth
 Keyboard Shortcuts	Spotlight		Raccourcis clavier
 Color	Spotlight		Couleur
 Base	Spotlight		Base
@@ -69,7 +69,7 @@ Timestamp	Spotlight		Horodatage
 Web	Spotlight		Web
 Docs	Spotlight		Documentation
 Process	Spotlight		Processus
-Recent	Spotlight		Recent
+Recent	Spotlight		Récent
 Bookmark	Spotlight		Favori
 Quick Look	Spotlight	Open file in full RenkuQuickLook window	Aperçu rapide
 RECENT	Spotlight		RÉCENTS
@@ -102,3 +102,29 @@ Browse...	Spotlight		Parcourir…
 Select Folder to Exclude	Spotlight		Choisir un dossier à exclure
 Settings saved.	Spotlight		Paramètres enregistrés.
 Plugins	Spotlight		Extensions
+Try a different search	Spotlight		Essayez une autre recherche
+Use a shorter keyword, or filter with kind:pdf or in:Desktop	Spotlight		Utilisez un mot-clé plus court, ou filtrez avec kind:pdf ou in:Desktop
+Capture · Open Screenshot utility	Spotlight		Capture · Ouvrir l'utilitaire de capture d'écran
+Capture · Silent delayed screenshot (3 seconds)	Spotlight		Capture · Capture différée silencieuse (3 secondes)
+Folder · Open /boot/home in Tracker	Spotlight		Dossier · Ouvrir le dossier personnel dans Tracker
+Folder · Open /boot/home/Desktop in Tracker	Spotlight		Dossier · Ouvrir le Bureau dans Tracker
+Folder · Open /boot/home/Desktop/Trash in Tracker	Spotlight		Dossier · Ouvrir la corbeille dans Tracker
+Files · Permanently delete items in Trash	Spotlight		Fichiers · Supprimer définitivement la corbeille
+Appearance · Switch between Light and Dark Mode	Spotlight		Apparence · Basculer entre mode clair et sombre
+Network · Copy active IPv4 address to clipboard	Spotlight		Réseau · Copier l'adresse IPv4 active
+Packages · Run pkgman full-sync in Terminal	Spotlight		Paquets · Mettre à jour le système dans Terminal
+Packages · Browse and install RenkuOS software	Spotlight		Paquets · Parcourir et installer des logiciels
+System · Inspect CPU, memory, and disk usage	Spotlight		Système · Surveiller processeur, mémoire et disque
+System · Launch a new Terminal window	Spotlight		Système · Ouvrir une nouvelle fenêtre Terminal
+Desktop · Quit and relaunch Tracker cleanly	Spotlight		Bureau · Redémarrer Tracker proprement
+Desktop · Quit and relaunch Deskbar cleanly	Spotlight		Bureau · Redémarrer Deskbar proprement
+Session · Activate screen blanker / lock	Spotlight		Session · Activer l'économiseur d'écran
+Preferences · Excluded directories, plugins, shortcut	Spotlight		Préférences · Dossiers exclus, extensions et raccourci
+Preferences · Appearance, Colors, Fonts, Compositor	Spotlight		Préférences · Apparence, couleurs et polices
+Preferences · Configure Wi-Fi, Ethernet, and DNS	Spotlight		Préférences · Configurer Wi-Fi, Ethernet et DNS
+Preferences · Monitor resolution and refresh rate	Spotlight		Préférences · Résolution et fréquence d'écran
+Preferences · Audio output volume and alerts	Spotlight		Préférences · Volume audio et alertes
+Preferences · Pair and manage Bluetooth devices	Spotlight		Préférences · Associer et gérer les appareils Bluetooth
+Preferences · Manage global hotkeys and bindings	Spotlight		Préférences · Gérer les raccourcis clavier globaux
+Power · Reboot system cleanly	Spotlight		Alimentation · Redémarrer le système proprement
+Power · Power off system cleanly	Spotlight		Alimentation · Éteindre le système proprement

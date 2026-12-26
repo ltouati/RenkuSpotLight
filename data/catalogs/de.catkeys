@@ -5,7 +5,7 @@ FILES & BFS QUERIES	Spotlight		DATEIEN & BFS-ABFRAGEN
 CALCULATOR	Spotlight		RECHNER
 ACTIONS	Spotlight		AKTIONEN
 Toggle Light / Dark Mode	Spotlight		Hell-/Dunkelmodus umschalten
-Open System Settings	Spotlight		Systemeinstellungen oeffnen
+Open System Settings	Spotlight		Systemeinstellungen öffnen
 Lock Screen	Spotlight		Bildschirm sperren
 Sleep System	Spotlight		Ruhezustand
 Restart RenkuOS	Spotlight		RenkuOS neu starten
@@ -23,7 +23,7 @@ Application	Spotlight		Anwendung
 Calculator	Spotlight		Rechner
 System	Spotlight		System
 Copy	Spotlight		Kopieren
-Run	Spotlight		Ausfuehren
+Run	Spotlight		Ausführen
 Clear	Spotlight		Leeren
 Copied	Spotlight		Kopiert
 Excluded Directories	Spotlight		Ausgeschlossene Verzeichnisse
@@ -38,7 +38,7 @@ PLUGINS	Spotlight		ERWEITERUNGEN
 Plugin	Spotlight		Erweiterung
 Light Mode	Spotlight		Heller Modus
 Dark Mode	Spotlight		Dunkler Modus
-Open Terminal	Spotlight		Terminal oeffnen
+Open Terminal	Spotlight		Terminal öffnen
 Spotlight Preferences	Spotlight		Spotlight-Einstellungen
 Start Screen Saver	Spotlight		Bildschirmschoner starten
 Empty Trash	Spotlight		Papierkorb leeren
@@ -47,21 +47,21 @@ Trash emptied	Spotlight		Papierkorb geleert
 Trash is already empty	Spotlight		Der Papierkorb ist bereits leer
 Take Screenshot	Spotlight		Bildschirmfoto aufnehmen
 Screenshot in 3s	Spotlight		Bildschirmfoto in 3s
-Open Home Folder	Spotlight		Benutzerordner oeffnen
-Open Desktop	Spotlight		Schreibtisch oeffnen
-Open Trash	Spotlight		Papierkorb oeffnen
+Open Home Folder	Spotlight		Benutzerordner öffnen
+Open Desktop	Spotlight		Schreibtisch öffnen
+Open Trash	Spotlight		Papierkorb öffnen
 Copy Local IP Address	Spotlight		Lokale IP-Adresse kopieren
 No active IPv4 address found	Spotlight		Keine aktive IPv4-Adresse gefunden
-Check System Updates	Spotlight		Systemupdates pruefen
-Open HaikuDepot	Spotlight		HaikuDepot oeffnen
-Open Activity Monitor	Spotlight		Aktivitaetsmonitor oeffnen
+Check System Updates	Spotlight		Systemupdates prüfen
+Open HaikuDepot	Spotlight		HaikuDepot öffnen
+Open Activity Monitor	Spotlight		Aktivitätsmonitor öffnen
 Restart Tracker	Spotlight		Tracker neu starten
 Restart Deskbar	Spotlight		Deskbar neu starten
 Network / Wi-Fi Settings	Spotlight		Netzwerk- / WLAN-Einstellungen
-Display & Resolution Settings	Spotlight		Bildschirm- & Aufloesungseinstellungen
+Display & Resolution Settings	Spotlight		Bildschirm- & Auflösungseinstellungen
 Sound Settings	Spotlight		Audio-Einstellungen
 Bluetooth Settings	Spotlight		Bluetooth-Einstellungen
-Keyboard Shortcuts	Spotlight		Tastaturkuerzel
+Keyboard Shortcuts	Spotlight		Tastaturkürzel
 Color	Spotlight		Farbe
 Base	Spotlight		Basis
 UUID	Spotlight		UUID
@@ -102,3 +102,29 @@ Browse...	Spotlight		Durchsuchen…
 Select Folder to Exclude	Spotlight		Ordner zum Ausschließen wählen
 Settings saved.	Spotlight		Einstellungen gespeichert.
 Plugins	Spotlight		Erweiterungen
+Try a different search	Spotlight		Andere Suche versuchen
+Use a shorter keyword, or filter with kind:pdf or in:Desktop	Spotlight		Kürzeres Stichwort verwenden oder mit kind:pdf bzw. in:Desktop filtern
+Capture · Open Screenshot utility	Spotlight		Aufnahme · Bildschirmfoto-Werkzeug öffnen
+Capture · Silent delayed screenshot (3 seconds)	Spotlight		Aufnahme · Verzögertes Bildschirmfoto (3 Sekunden)
+Folder · Open /boot/home in Tracker	Spotlight		Ordner · Benutzerordner in Tracker öffnen
+Folder · Open /boot/home/Desktop in Tracker	Spotlight		Ordner · Schreibtisch in Tracker öffnen
+Folder · Open /boot/home/Desktop/Trash in Tracker	Spotlight		Ordner · Papierkorb in Tracker öffnen
+Files · Permanently delete items in Trash	Spotlight		Dateien · Papierkorb dauerhaft leeren
+Appearance · Switch between Light and Dark Mode	Spotlight		Darstellung · Zwischen Hell- und Dunkelmodus wechseln
+Network · Copy active IPv4 address to clipboard	Spotlight		Netzwerk · Aktive IPv4-Adresse kopieren
+Packages · Run pkgman full-sync in Terminal	Spotlight		Pakete · Systemaktualisierung im Terminal starten
+Packages · Browse and install RenkuOS software	Spotlight		Pakete · RenkuOS-Software durchsuchen und installieren
+System · Inspect CPU, memory, and disk usage	Spotlight		System · CPU-, Speicher- und Festplattennutzung prüfen
+System · Launch a new Terminal window	Spotlight		System · Neues Terminalfenster öffnen
+Desktop · Quit and relaunch Tracker cleanly	Spotlight		Schreibtisch · Tracker sauber neu starten
+Desktop · Quit and relaunch Deskbar cleanly	Spotlight		Schreibtisch · Deskbar sauber neu starten
+Session · Activate screen blanker / lock	Spotlight		Sitzung · Bildschirmschoner aktivieren
+Preferences · Excluded directories, plugins, shortcut	Spotlight		Einstellungen · Ausgeschlossene Ordner, Erweiterungen, Kurzbefehl
+Preferences · Appearance, Colors, Fonts, Compositor	Spotlight		Einstellungen · Darstellung, Farben und Schriften
+Preferences · Configure Wi-Fi, Ethernet, and DNS	Spotlight		Einstellungen · WLAN, Ethernet und DNS konfigurieren
+Preferences · Monitor resolution and refresh rate	Spotlight		Einstellungen · Auflösung und Bildwiederholrate
+Preferences · Audio output volume and alerts	Spotlight		Einstellungen · Lautstärke und Systemklänge
+Preferences · Pair and manage Bluetooth devices	Spotlight		Einstellungen · Bluetooth-Geräte koppeln und verwalten
+Preferences · Manage global hotkeys and bindings	Spotlight		Einstellungen · Globale Tastaturkürzel verwalten
+Power · Reboot system cleanly	Spotlight		Energie · System sauber neu starten
+Power · Power off system cleanly	Spotlight		Energie · System sauber herunterfahren

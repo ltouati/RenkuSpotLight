@@ -3,6 +3,8 @@
 
 //! RenkuOS Spotlight — Unified GPUI (`gpui.rs`) Launcher & Live Search.
 
+mod commands;
+mod inline_preview;
 mod ui;
 
 use crate::ui::SpotlightView;

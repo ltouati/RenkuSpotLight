@@ -24,6 +24,7 @@ use renku_spotlight::i18n::Catalog;
 use renku_spotlight::plugins::{DEFAULT_PLUGIN_DIRS, PluginProvider};
 use renku_spotlight::settings::SpotlightSettings;
 use renku_spotlight::shortcut;
+use renku_spotlight::text_edit::{TextEditOutcome, apply_text_edit_key};
 use std::process::Command;
 
 const PREFS_SIGNATURE: &str = "application/x-vnd.RenkuOS-SpotlightPrefs";
@@ -61,10 +62,14 @@ fn privacy_chrome_height(m: &ControlLookMetrics, has_feedback: bool) -> f32 {
 }
 
 /// Computes the exact outer height available for the recessed Excluded Directories
-/// list box so scrolling to `max_offset` can never expand the box or push bottom
-/// buttons outside the viewport.
+/// list box, snapped cleanly to whole rows so there is zero blank gap beneath
+/// the last visible row and scrolling to `max_offset` can never overflow.
 fn privacy_list_box_height(vp_h: f32, m: &ControlLookMetrics, has_feedback: bool) -> f32 {
-    (vp_h - privacy_chrome_height(m, has_feedback)).max(110.0)
+    let row_h = m.plain_font + 20.0;
+    let max_box_h = (vp_h - privacy_chrome_height(m, has_feedback)).max(row_h + LIST_FRAME_BORDER_PX);
+    let max_inner_h = (max_box_h - LIST_FRAME_BORDER_PX).max(row_h);
+    let visible_rows = (max_inner_h / row_h).floor().max(1.0);
+    visible_rows * row_h + LIST_FRAME_BORDER_PX
 }
 
 struct SpotlightPrefsView {
@@ -212,92 +217,30 @@ impl SpotlightPrefsView {
         if self.tabs.selected != 1 {
             return;
         }
-        let cmd_mod = mods.control || mods.alt || mods.platform;
-        if cmd_mod {
-            match key_low.as_str() {
-                "v" => {
-                    if let Some(item) = cx.read_from_clipboard()
-                        && let Some(text) = item.text()
-                        && self.input.insert_sanitized_single_line(&text)
-                    {
-                        cx.notify();
-                    }
-                    return;
-                }
-                "a" if mods.control => {
-                    self.input.move_home();
-                    cx.notify();
-                    return;
-                }
-                "e" if mods.control => {
-                    self.input.move_end();
-                    cx.notify();
-                    return;
-                }
-                "u" if mods.control => {
-                    if self.input.delete_to_start() {
-                        cx.notify();
-                    }
-                    return;
-                }
-                "k" if mods.control => {
-                    if self.input.delete_to_end() {
-                        cx.notify();
-                    }
-                    return;
-                }
-                "w" if mods.control => {
-                    if self.input.delete_prev_word() {
-                        cx.notify();
-                    }
-                    return;
-                }
-                _ => {}
+        if key_low == "enter" {
+            if self.settings.add_excluded_dir(self.input.text()) {
+                self.input.clear();
+                self.save();
             }
+            cx.notify();
+            return;
         }
-        match key_low.as_str() {
-            "left" => {
-                self.input.move_left();
-                cx.notify();
-            }
-            "right" => {
-                self.input.move_right();
-                cx.notify();
-            }
-            "home" => {
-                self.input.move_home();
-                cx.notify();
-            }
-            "end" => {
-                self.input.move_end();
-                cx.notify();
-            }
-            "backspace" => {
-                if self.input.backspace() {
-                    cx.notify();
-                }
-            }
-            "delete" => {
-                if self.input.delete() {
-                    cx.notify();
-                }
-            }
-            "enter" => {
-                if self.settings.add_excluded_dir(self.input.text()) {
-                    self.input.clear();
-                    self.save();
-                }
-                cx.notify();
-            }
-            _ => {
-                if let Some(ch) = &event.keystroke.key_char
-                    && !mods.control
-                    && !mods.alt
-                {
-                    self.input.insert_str(ch);
-                    cx.notify();
-                }
-            }
+        let clip_text = if (mods.control || mods.alt || mods.platform) && key_low == "v" {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else {
+            None
+        };
+        if apply_text_edit_key(
+            &mut self.input,
+            &key_low,
+            event.keystroke.key_char.as_deref(),
+            mods.control,
+            mods.alt,
+            mods.platform,
+            clip_text.as_deref(),
+        ) != TextEditOutcome::Ignored
+        {
+            cx.notify();
         }
     }
 
@@ -864,6 +807,11 @@ mod tests {
                     assert!(
                         (visible_rows as f32) * row_h <= inner_h + 0.01,
                         "rendered rows overflow list box at font={font_size}"
+                    );
+                    let leftover = inner_h - (visible_rows as f32) * row_h;
+                    assert!(
+                        leftover < 1.0,
+                        "list box has {leftover}px blank gap below last visible row at font={font_size}, vp_h={vp_h}, feedback={has_feedback}"
                     );
 
                     let mut sb = ScrollBarState::with_bounds(12, visible_rows);

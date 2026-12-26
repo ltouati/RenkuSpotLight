@@ -5,6 +5,12 @@
 //! Haiku/RenkuOS Interface Kit widgets: `BTextControl`, `BScrollBar`, `BButton`,
 //! `BBox`, `BSeparatorView`, `HaikuControlLook`, and native HVIF icons).
 
+use crate::commands::{CommandOutcome, execute_system_command, launch_shell_command, launch_url};
+use crate::inline_preview::{
+    CachedInlinePreview, INLINE_PDF_RENDER_DIM, InlineImageCache, InlineImageKey,
+    InlineLoadingState, InlinePreviewPayload, InlinePreviewRequest, MAX_INLINE_GPU_IMAGES,
+    execute_inline_preview,
+};
 use gpui::{
     ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, RenderImage,
@@ -23,9 +29,7 @@ use renku_quicklook::embed::{
     render_embedded_document, render_icon_slot, render_loading_stage, viewport_mat_bg,
 };
 use renku_quicklook::format::{format_iec_bytes, format_status_location};
-use renku_quicklook::loader::{
-    AsyncLoader, LOADING_REVEAL_DELAY, PrefetchCache, PrefetchKey, should_reveal_loading_indicator,
-};
+use renku_quicklook::loader::{AsyncLoader, LOADING_REVEAL_DELAY, PrefetchCache, PrefetchKey};
 use renku_quicklook::providers::{PreviewBody, PreviewDocument, PreviewOptions, QuickLookEngine};
 use renku_spotlight::desktop::{
     activate_running_app, list_running_app_paths, reveal_and_select_in_tracker,
@@ -34,92 +38,23 @@ use renku_spotlight::frecency::{FrecencyStore, now_unix_secs};
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::plugins::execute_plugin_action;
 use renku_spotlight::providers::{
-    ResultAction, ResultCategory, SearchEngine, SearchResult, empty_trash_dir, query_local_ipv4,
-    requires_confirmation,
+    ResultAction, ResultCategory, SearchEngine, SearchResult, requires_confirmation,
 };
 use renku_spotlight::quicklook::{
-    EscapeOutcome, QUICKLOOK_BINARY_PATH, SPOTLIGHT_PREFETCH_BYTES, is_quicklook_popout_shortcut,
-    is_quicklook_previewable, preview_debounce_for_trigger, quicklook_popout_args,
+    EscapeOutcome, QUICKLOOK_BINARY_PATH, SPOTLIGHT_PREFETCH_BYTES, compute_footer_hints,
+    format_compact_subtitle, is_quicklook_popout_shortcut, is_quicklook_previewable,
+    preview_debounce_for_trigger, primary_action_catalog_key, quicklook_popout_args,
     resolve_escape_action, result_count_catalog_key, should_request_spotlight_frame,
 };
 use renku_spotlight::search_worker::AsyncSearchWorker;
 use renku_spotlight::settings::SpotlightSettings;
-use std::collections::{HashSet, VecDeque};
+use renku_spotlight::text_edit::{TextEditOutcome, apply_text_edit_key};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
-
-/// Cap embedded PDF rasterization for Spotlight's ~520 px pane so decodes are
-/// extra snappy while remaining razor-sharp at 1x and 2x HiDPI.
-const INLINE_PDF_RENDER_DIM: u32 = 1024;
-const MAX_INLINE_GPU_IMAGES: usize = 3;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct InlineImageKey {
-    path: PathBuf,
-    size_bytes: u64,
-    modified: Option<SystemTime>,
-    page: usize,
-    dark_mode: bool,
-}
-
-impl InlineImageKey {
-    fn from_path(path: &Path, size_bytes: u64, page: usize, dark_mode: bool) -> Self {
-        let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
-        Self {
-            path: path.to_path_buf(),
-            size_bytes,
-            modified,
-            page,
-            dark_mode,
-        }
-    }
-}
-
-struct InlineImageCache {
-    capacity: usize,
-    entries: VecDeque<(InlineImageKey, Arc<RenderImage>)>,
-}
-
-impl InlineImageCache {
-    fn new(capacity: usize) -> Self {
-        Self {
-            capacity: capacity.max(1),
-            entries: VecDeque::with_capacity(capacity.max(1)),
-        }
-    }
-
-    fn get(&mut self, key: &InlineImageKey) -> Option<Arc<RenderImage>> {
-        let pos = self.entries.iter().position(|(k, _)| k == key)?;
-        let (k, v) = self.entries.remove(pos)?;
-        let out = Arc::clone(&v);
-        self.entries.push_front((k, v));
-        Some(out)
-    }
-
-    fn insert(&mut self, key: InlineImageKey, value: Arc<RenderImage>) -> Option<Arc<RenderImage>> {
-        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key)
-            && let Some((_, old)) = self.entries.remove(pos)
-        {
-            self.entries.push_front((key, value));
-            return Some(old);
-        }
-        let evicted = if self.entries.len() >= self.capacity {
-            self.entries.pop_back().map(|(_, v)| v)
-        } else {
-            None
-        };
-        self.entries.push_front((key, value));
-        evicted
-    }
-}
-
-struct InlinePreviewRequest {
-    path: PathBuf,
-    opts: PreviewOptions,
-}
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 struct SlowSearchRequest {
     query: String,
@@ -130,82 +65,6 @@ struct SlowSearchRequest {
 struct SlowSearchPayload {
     query: String,
     results: Vec<SearchResult>,
-}
-
-#[derive(Clone)]
-struct CachedInlinePreview {
-    document: Arc<PreviewDocument>,
-    predecoded_image: Option<Arc<RenderImage>>,
-    page: usize,
-}
-
-struct InlinePreviewPayload {
-    path: PathBuf,
-    page: usize,
-    dark_mode: bool,
-    document: Option<PreviewDocument>,
-    predecoded_image: Option<Arc<RenderImage>>,
-}
-
-struct InlineLoadingState {
-    generation: u64,
-    path: PathBuf,
-    size_label: Option<String>,
-    started_at: Instant,
-    reveal_indicator: bool,
-}
-
-impl InlineLoadingState {
-    fn is_indicator_visible(&self, has_existing_doc: bool) -> bool {
-        self.reveal_indicator
-            || should_reveal_loading_indicator(self.started_at.elapsed(), has_existing_doc)
-    }
-}
-
-/// Decodes a static preview or media cover-art/metadata summary off the UI thread.
-/// Intentionally NEVER opens a `MediaSession` so browsing search results never
-/// auto-plays audio or touches audio hardware.
-fn execute_inline_preview(
-    engine: &QuickLookEngine,
-    req: InlinePreviewRequest,
-    cancel: &AtomicBool,
-) -> InlinePreviewPayload {
-    let dark_mode = req.opts.dark_mode;
-    let doc = engine.load_preview_with_options(&req.path, req.opts, cancel);
-    if cancel.load(Ordering::Acquire) {
-        return InlinePreviewPayload {
-            path: req.path,
-            page: req.opts.page,
-            dark_mode,
-            document: None,
-            predecoded_image: None,
-        };
-    }
-    let predecoded_image = doc.as_ref().and_then(|d| {
-        let decoded: &DecodedImage = match &d.body {
-            PreviewBody::Image { image, .. } => image.as_ref(),
-            PreviewBody::AnimatedImage { frames, .. } => frames.first()?.as_ref(),
-            PreviewBody::Svg { image, .. } => image.as_ref(),
-            PreviewBody::Font { specimen, .. } => specimen.as_ref(),
-            PreviewBody::Pdf {
-                rendered: Some(img),
-                ..
-            } => img.as_ref(),
-            PreviewBody::Media {
-                cover_art: Some(art),
-                ..
-            } => art,
-            _ => return None,
-        };
-        decoded_to_render_image(decoded)
-    });
-    InlinePreviewPayload {
-        path: req.path,
-        page: req.opts.page,
-        dark_mode,
-        document: doc,
-        predecoded_image,
-    }
 }
 
 pub struct SpotlightView {
@@ -860,204 +719,62 @@ impl SpotlightView {
                 self.status_feedback = Some(format!("{}: {}", self.catalog.tr("Copied"), val));
             }
             ResultAction::PluginExecute { plugin, action_id } => {
-                match execute_plugin_action(&plugin, &action_id) {
-                    Ok(msg) if !msg.is_empty() => {
-                        self.status_feedback = Some(msg);
-                    }
-                    Ok(_) => {
-                        self.status_feedback = Some(self.catalog.tr("Done").to_string());
-                    }
-                    Err(err) => {
-                        self.status_feedback = Some(err);
-                    }
-                }
+                // Execute plugin actions off the GPUI UI thread so slow plugins
+                // never block rendering or keyboard responsiveness.
+                let done_label = self.catalog.tr("Done").to_string();
+                self.status_feedback = Some(self.ql_catalog.tr("Loading…").to_string());
+                cx.spawn(async move |this, cx| {
+                    let outcome = cx
+                        .background_executor()
+                        .spawn(async move { execute_plugin_action(&plugin, &action_id) })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.status_feedback = Some(match outcome {
+                            Ok(msg) if !msg.is_empty() => msg,
+                            Ok(_) => done_label,
+                            Err(err) => err,
+                        });
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             ResultAction::ShellCommand(cmd) => {
-                let _ = Command::new("/boot/system/apps/Terminal")
-                    .args([
-                        "/bin/sh",
-                        "-c",
-                        "sh -c \"$1\"; printf '\\n[Press Enter to close]'; read _",
-                        "_",
-                        &cmd,
-                    ])
-                    .spawn();
+                launch_shell_command(&cmd);
                 cx.quit();
             }
             ResultAction::OpenUrl(url) => {
-                let _ = Command::new("/boot/system/apps/WebPositive")
-                    .arg(&url)
-                    .spawn();
+                launch_url(&url);
                 cx.quit();
             }
             ResultAction::SystemCommand(cmd) => {
                 self.record_frecency_launch(&item);
-                match cmd {
-                "toggle-theme" => {
-                    let next = if self.theme.is_dark() {
-                        HaikuTheme::light()
-                    } else {
-                        HaikuTheme::dark()
-                    };
-                    next.apply_to_system();
-                    self.theme = next;
-                    self.reload_theme_sensitive_preview(cx);
-                    let label = if self.theme.is_dark() {
-                        "Dark Mode"
-                    } else {
-                        "Light Mode"
-                    };
-                    self.status_feedback = Some(self.catalog.tr(label).to_string());
-                }
-                "screenshot" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/apps/Screenshot")
-                        .spawn();
-                    cx.quit();
-                }
-                "screenshot-delay" => {
-                    let _ = Command::new("/boot/system/bin/screenshot")
-                        .args(["-d", "3", "-s"])
-                        .spawn();
-                    cx.quit();
-                }
-                "open-home" => {
-                    let _ = Command::new("/bin/open").arg("/boot/home").spawn();
-                    cx.quit();
-                }
-                "open-desktop" => {
-                    let _ = Command::new("/bin/open").arg("/boot/home/Desktop").spawn();
-                    cx.quit();
-                }
-                "open-trash" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/home/Desktop/Trash")
-                        .spawn();
-                    cx.quit();
-                }
-                "copy-ip" => match query_local_ipv4() {
-                    Some(ip) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(ip.clone()));
-                        self.status_feedback = Some(format!("{}: {ip}", self.catalog.tr("Copied")));
+                match execute_system_command(cmd, &item.title, &self.catalog) {
+                    CommandOutcome::Quit => cx.quit(),
+                    CommandOutcome::ToggleTheme => {
+                        let next = if self.theme.is_dark() {
+                            HaikuTheme::light()
+                        } else {
+                            HaikuTheme::dark()
+                        };
+                        next.apply_to_system();
+                        self.theme = next;
+                        self.reload_theme_sensitive_preview(cx);
+                        let label = if self.theme.is_dark() {
+                            "Dark Mode"
+                        } else {
+                            "Light Mode"
+                        };
+                        self.status_feedback = Some(self.catalog.tr(label).to_string());
                     }
-                    None => {
-                        self.status_feedback =
-                            Some(self.catalog.tr("No active IPv4 address found").to_string());
+                    CommandOutcome::CopyAndNotify { value, feedback } => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(value));
+                        self.status_feedback = Some(feedback);
                     }
-                },
-                "pkgman-sync" => {
-                    let _ = Command::new("/boot/system/apps/Terminal")
-                        .args([
-                            "/bin/sh",
-                            "-c",
-                            "pkgman full-sync; printf '\\n[Press Enter to close]'; read _",
-                        ])
-                        .spawn();
-                    cx.quit();
-                }
-                "open-haikudepot" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/apps/HaikuDepot")
-                        .spawn();
-                    cx.quit();
-                }
-                "open-activity-monitor" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/apps/ActivityMonitor")
-                        .spawn();
-                    cx.quit();
-                }
-                "open-terminal" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/apps/Terminal")
-                        .spawn();
-                    cx.quit();
-                }
-                "restart-tracker" => {
-                    let _ = Command::new("/bin/sh")
-                        .args(["-c", "/boot/system/bin/hey Tracker quit >/dev/null 2>&1; sleep 1; /boot/system/Tracker &"])
-                        .spawn();
-                    cx.quit();
-                }
-                "restart-deskbar" => {
-                    let _ = Command::new("/bin/sh")
-                        .args(["-c", "/boot/system/bin/hey Deskbar quit >/dev/null 2>&1; sleep 1; /boot/system/Deskbar &"])
-                        .spawn();
-                    cx.quit();
-                }
-                "spotlight-prefs" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/preferences/Spotlight")
-                        .spawn();
-                    cx.quit();
-                }
-                "open-settings" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/preferences/Appearance")
-                        .spawn();
-                    cx.quit();
-                }
-                "prefs-network" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/preferences/Network")
-                        .spawn();
-                    cx.quit();
-                }
-                "prefs-screen" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/preferences/Screen")
-                        .spawn();
-                    cx.quit();
-                }
-                "prefs-sounds" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/preferences/Sounds")
-                        .spawn();
-                    cx.quit();
-                }
-                "prefs-bluetooth" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/preferences/Bluetooth")
-                        .spawn();
-                    cx.quit();
-                }
-                "prefs-shortcuts" => {
-                    let _ = Command::new("/bin/open")
-                        .arg("/boot/system/preferences/Shortcuts")
-                        .spawn();
-                    cx.quit();
-                }
-                "screensaver" => {
-                    let _ = Command::new("/boot/system/bin/screen_blanker").spawn();
-                    cx.quit();
-                }
-                "empty-trash" => match empty_trash_dir(Path::new("/boot/home/Desktop/Trash")) {
-                    Ok(0) => {
-                        self.status_feedback =
-                            Some(self.catalog.tr("Trash is already empty").to_string());
+                    CommandOutcome::Feedback(msg) => {
+                        self.status_feedback = Some(msg);
                     }
-                    Ok(n) => {
-                        self.status_feedback = Some(format!(
-                            "{} ({n})",
-                            self.catalog.tr("Trash emptied")
-                        ));
-                    }
-                    Err(err) => {
-                        self.status_feedback = Some(err);
-                    }
-                },
-                "reboot" => {
-                    let _ = Command::new("/bin/shutdown").arg("-r").spawn();
-                    cx.quit();
                 }
-                "shutdown" => {
-                    let _ = Command::new("/bin/shutdown").spawn();
-                    cx.quit();
-                }
-                _ => {
-                    self.status_feedback = Some(self.catalog.tr(&item.title).to_string());
-                }
-            }
             }
         }
     }
@@ -1094,138 +811,69 @@ impl SpotlightView {
             return;
         }
         let key_low = event.keystroke.key.to_ascii_lowercase();
-        if cmd_mod {
-            match key_low.as_str() {
-                "v" => {
-                    if let Some(item) = cx.read_from_clipboard()
-                        && let Some(text) = item.text()
-                        && self.input.insert_sanitized_single_line(&text)
-                    {
-                        self.refresh_results(true, cx);
-                        cx.notify();
-                    }
-                    return;
-                }
-                "c" => {
-                    self.copy_selected_or_query(cx);
-                    cx.notify();
-                    return;
-                }
-                "a" if mods.control => {
-                    self.input.move_home();
-                    cx.notify();
-                    return;
-                }
-                "e" if mods.control => {
-                    self.input.move_end();
-                    cx.notify();
-                    return;
-                }
-                "u" if mods.control => {
-                    if self.input.delete_to_start() {
-                        self.refresh_results(true, cx);
-                    }
-                    cx.notify();
-                    return;
-                }
-                "k" if mods.control => {
-                    if self.input.delete_to_end() {
-                        self.refresh_results(true, cx);
-                    }
-                    cx.notify();
-                    return;
-                }
-                "w" if mods.control => {
-                    if self.input.delete_prev_word() {
-                        self.refresh_results(true, cx);
-                    }
-                    cx.notify();
-                    return;
-                }
-                _ => {}
-            }
+        if cmd_mod && key_low == "c" {
+            self.copy_selected_or_query(cx);
+            cx.notify();
+            return;
         }
         match key_low.as_str() {
             "up" => {
                 self.move_selection(-1, cx);
                 cx.notify();
+                return;
             }
             "down" => {
                 self.move_selection(1, cx);
                 cx.notify();
+                return;
             }
             "pageup" => {
                 let step = -(self.scrollbar.visible_items.max(1) as isize);
                 self.move_selection(step, cx);
                 cx.notify();
+                return;
             }
             "pagedown" => {
                 let step = self.scrollbar.visible_items.max(1) as isize;
                 self.move_selection(step, cx);
                 cx.notify();
-            }
-            "left" => {
-                self.input.move_left();
-                cx.notify();
-            }
-            "right" => {
-                self.input.move_right();
-                cx.notify();
-            }
-            "home" => {
-                self.input.move_home();
-                cx.notify();
-            }
-            "end" => {
-                self.input.move_end();
-                cx.notify();
-            }
-            "backspace" => {
-                if self.input.backspace() {
-                    self.refresh_results(true, cx);
-                }
-                cx.notify();
-            }
-            "delete" => {
-                if self.input.delete() {
-                    self.refresh_results(true, cx);
-                }
-                cx.notify();
+                return;
             }
             "enter" => {
                 let reveal = mods.alt || mods.platform;
                 self.execute_index(self.selected_index, reveal, cx);
                 cx.notify();
+                return;
             }
-            "escape" => match resolve_escape_action(
-                self.armed_confirmation.is_some(),
-                !self.input.is_empty(),
-            ) {
-                EscapeOutcome::CancelConfirmation => {
-                    self.armed_confirmation = None;
-                    cx.notify();
-                }
-                EscapeOutcome::ClearQuery => {
-                    self.input.clear();
-                    self.refresh_results(false, cx);
-                    cx.notify();
-                }
-                EscapeOutcome::CloseWindow => {
-                    self.search_worker.cancel_current();
-                    self.ql_loader.cancel_current();
-                    cx.quit();
-                }
-            },
-            _ => {
-                if let Some(ch) = &event.keystroke.key_char
-                    && !mods.control
-                    && !mods.alt
-                {
-                    self.input.insert_str(ch);
-                    self.refresh_results(true, cx);
-                    cx.notify();
-                }
+            "escape" => {
+                self.handle_escape(cx);
+                return;
             }
+            _ => {}
+        }
+
+        let clip_text = if cmd_mod && key_low == "v" {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else {
+            None
+        };
+        match apply_text_edit_key(
+            &mut self.input,
+            &key_low,
+            event.keystroke.key_char.as_deref(),
+            mods.control,
+            mods.alt,
+            mods.platform,
+            clip_text.as_deref(),
+        ) {
+            TextEditOutcome::TextChanged => {
+                self.refresh_results(true, cx);
+                cx.notify();
+            }
+            TextEditOutcome::CursorMoved => {
+                cx.notify();
+            }
+            TextEditOutcome::Ignored => {}
         }
     }
 
@@ -1304,6 +952,33 @@ impl SpotlightView {
         if self.preview_scrollbar.is_dragging() {
             self.preview_scrollbar.end_drag();
             cx.notify();
+        }
+    }
+
+    fn localized_subtitle(&self, item: &SearchResult) -> String {
+        if matches!(item.action, ResultAction::SystemCommand(_)) {
+            self.catalog.tr(&item.subtitle).to_string()
+        } else {
+            item.subtitle.clone()
+        }
+    }
+
+    fn handle_escape(&mut self, cx: &mut Context<Self>) {
+        match resolve_escape_action(self.armed_confirmation.is_some(), !self.input.is_empty()) {
+            EscapeOutcome::CancelConfirmation => {
+                self.armed_confirmation = None;
+                cx.notify();
+            }
+            EscapeOutcome::ClearQuery => {
+                self.input.clear();
+                self.refresh_results(false, cx);
+                cx.notify();
+            }
+            EscapeOutcome::CloseWindow => {
+                self.search_worker.cancel_current();
+                self.ql_loader.cancel_current();
+                cx.quit();
+            }
         }
     }
 
@@ -1443,6 +1118,19 @@ impl SpotlightView {
                     tint_color(row_bg, 1.07)
                 };
                 let is_running = item.badges.iter().any(|b| b == "Running");
+                let raw_sub = self.localized_subtitle(&item);
+                // Reserve width for icon (24), gaps/padding (~70), optional scrollbar (22),
+                // and optional "Running" pill (~84) so characters never clip mid-glyph.
+                let avail_sub_px = 390.0
+                    - 96.0
+                    - if self.scrollbar.is_scrollable() {
+                        m.scrollbar_breadth
+                    } else {
+                        0.0
+                    }
+                    - if is_running { 88.0 } else { 0.0 };
+                let max_sub_chars = (avail_sub_px / (m.sub_font * 0.54)).floor().max(16.0) as usize;
+                let display_sub = format_compact_subtitle(&raw_sub, max_sub_chars);
 
                 let mut row_el = div()
                     .w_full()
@@ -1473,6 +1161,7 @@ impl SpotlightView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .pr(px(6.0))
                             .overflow_hidden()
                             .flex()
@@ -1482,6 +1171,7 @@ impl SpotlightView {
                             .child(
                                 div()
                                     .whitespace_nowrap()
+                                    .overflow_hidden()
                                     .text_size(px(m.plain_font))
                                     .text_color(rgb(title_fg))
                                     .child(title),
@@ -1489,10 +1179,11 @@ impl SpotlightView {
                             .child(
                                 div()
                                     .whitespace_nowrap()
+                                    .overflow_hidden()
                                     .pb(px(3.0))
                                     .text_size(px(m.sub_font))
                                     .text_color(rgb(sub_fg))
-                                    .child(item.subtitle),
+                                    .child(display_sub),
                             ),
                     );
                 if is_running {
@@ -1585,20 +1276,47 @@ impl SpotlightView {
     ) -> impl IntoElement + use<> {
         let Some(selected) = self.results.get(self.selected_index).cloned() else {
             let m = self.theme.metrics();
-            return div()
+            let mut empty_pane = div()
                 .flex_1()
                 .h_full()
                 .bg(rgb(self.theme.doc_bg))
-                .p(px(m.window_spacing + 4.0))
+                .p(px(m.window_spacing + 8.0))
                 .flex()
                 .flex_col()
+                .items_start()
+                .justify_center()
+                .gap(px(10.0))
                 .overflow_hidden()
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_size(px(m.heading_font))
+                        .text_color(rgb(self.theme.doc_text))
+                        .child(self.catalog.tr("Try a different search").to_string()),
+                )
                 .child(
                     div()
                         .text_size(px(m.plain_font))
                         .text_color(rgb(muted_panel_text(&self.theme)))
-                        .child(self.catalog.tr("No matching results").to_string()),
+                        .child(
+                            self.catalog
+                                .tr("Use a shorter keyword, or filter with kind:pdf or in:Desktop")
+                                .to_string(),
+                        ),
                 );
+            if !self.input.is_empty() {
+                empty_pane = empty_pane.child(div().pt(px(4.0)).child(renku_button(
+                    &self.theme,
+                    self.catalog.tr("Clear"),
+                    ButtonStyle::Standard,
+                    cx.listener(|this, _ev, _win, cx| {
+                        this.input.clear();
+                        this.refresh_results(false, cx);
+                        cx.notify();
+                    }),
+                )));
+            }
+            return empty_pane;
         };
 
         if is_quicklook_previewable(&selected)
@@ -1940,21 +1658,11 @@ impl SpotlightView {
         let heading = self.catalog.tr(&selected.detail_heading).to_string();
         let selected_idx = self.selected_index;
         let is_armed = self.armed_confirmation == Some(selected_idx);
-        let is_running = selected.badges.iter().any(|b| b == "Running");
-        let primary_label = if is_armed {
-            self.catalog.tr("Confirm").to_string()
-        } else {
-            match selected.action {
-                ResultAction::OpenPath(_) if is_running => self.catalog.tr("Switch").to_string(),
-                ResultAction::OpenPath(_) | ResultAction::OpenUrl(_) => {
-                    self.catalog.tr("Open").to_string()
-                }
-                ResultAction::CopyValue(_) => self.catalog.tr("Copy").to_string(),
-                ResultAction::SystemCommand(_)
-                | ResultAction::PluginExecute { .. }
-                | ResultAction::ShellCommand(_) => self.catalog.tr("Run").to_string(),
-            }
-        };
+        let primary_label = self
+            .catalog
+            .tr(primary_action_catalog_key(selected, is_armed))
+            .to_string();
+        let display_subtitle = self.localized_subtitle(selected);
         let has_path = matches!(selected.action, ResultAction::OpenPath(_));
 
         let large_icon = selected
@@ -2055,7 +1763,7 @@ impl SpotlightView {
                             div()
                                 .text_size(px(m.plain_font))
                                 .text_color(rgb(self.theme.panel_text))
-                                .child(selected.subtitle.clone()),
+                                .child(display_subtitle),
                         ),
                 )),
             );
@@ -2235,10 +1943,11 @@ impl Render for SpotlightView {
             (((list_h - (m.sub_font + 22.0)) / m.list_row_height).floor() as usize).max(3);
         self.scrollbar.update_bounds(self.results.len(), visible_rows);
 
-        let selected_previewable = self
-            .results
-            .get(self.selected_index)
-            .is_some_and(is_quicklook_previewable);
+        let footer = compute_footer_hints(
+            self.results.get(self.selected_index),
+            self.armed_confirmation == Some(self.selected_index),
+            !self.input.is_empty(),
+        );
 
         let panel_bg = self.theme.panel_bg;
         let outer_border = tint_color(panel_bg, B_DARKEN_3_TINT);
@@ -2352,23 +2061,33 @@ impl Render for SpotlightView {
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(14.0))
-                                    .child(
+                                    .gap(px(14.0));
+                                if let Some(enter_key) = footer.enter_label_key {
+                                    let idx = self.selected_index;
+                                    footer_hints = footer_hints.child(
                                         div()
                                             .flex()
                                             .flex_row()
                                             .items_center()
                                             .gap(px(6.0))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _ev, _win, cx| {
+                                                    this.execute_index(idx, false, cx);
+                                                    cx.notify();
+                                                }),
+                                            )
                                             .child(renku_keycap(&self.theme, "Enter"))
                                             .child(
                                                 div()
                                                     .pb(px(3.0))
                                                     .text_size(px(m.sub_font))
                                                     .text_color(rgb(self.theme.panel_text))
-                                                    .child(self.catalog.tr("Open").to_string()),
+                                                    .child(self.catalog.tr(enter_key).to_string()),
                                             ),
                                     );
-                                if selected_previewable {
+                                }
+                                if footer.show_quicklook {
                                     let idx = self.selected_index;
                                     footer_hints = footer_hints.child(
                                         div()
@@ -2394,13 +2113,21 @@ impl Render for SpotlightView {
                                             ),
                                     );
                                 }
-                                footer_hints
-                                    .child(
+                                if footer.show_reveal {
+                                    let idx = self.selected_index;
+                                    footer_hints = footer_hints.child(
                                         div()
                                             .flex()
                                             .flex_row()
                                             .items_center()
                                             .gap(px(6.0))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _ev, _win, cx| {
+                                                    this.execute_index(idx, true, cx);
+                                                    cx.notify();
+                                                }),
+                                            )
                                             .child(renku_keycap(&self.theme, "Alt+Enter"))
                                             .child(
                                                 div()
@@ -2413,30 +2140,33 @@ impl Render for SpotlightView {
                                                             .to_string(),
                                                     ),
                                             ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _ev, _win, cx| {
-                                                    this.search_worker.cancel_current();
-                                                    this.ql_loader.cancel_current();
-                                                    cx.quit();
-                                                }),
-                                            )
-                                            .child(renku_keycap(&self.theme, "Esc"))
-                                            .child(
-                                                div()
-                                                    .pb(px(3.0))
-                                                    .text_size(px(m.sub_font))
-                                                    .text_color(rgb(self.theme.panel_text))
-                                                    .child(self.catalog.tr("Close").to_string()),
-                                            ),
-                                    )
+                                    );
+                                }
+                                footer_hints.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _ev, _win, cx| {
+                                                this.handle_escape(cx);
+                                            }),
+                                        )
+                                        .child(renku_keycap(&self.theme, "Esc"))
+                                        .child(
+                                            div()
+                                                .pb(px(3.0))
+                                                .text_size(px(m.sub_font))
+                                                .text_color(rgb(self.theme.panel_text))
+                                                .child(
+                                                    self.catalog
+                                                        .tr(footer.esc_label_key)
+                                                        .to_string(),
+                                                ),
+                                        ),
+                                )
                             })
                             .child(
                                 div()

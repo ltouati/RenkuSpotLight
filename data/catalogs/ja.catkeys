@@ -1,15 +1,15 @@
 1	Japanese	application/x-vnd.RenkuOS-Spotlight	0
 Search applications, files, BFS queries, or math...	Spotlight		Search apps, files, BFS, math...
-APPLICATIONS	Spotlight		APPS
-FILES & BFS QUERIES	Spotlight		FILES & BFS
-CALCULATOR	Spotlight		CALC
-ACTIONS	Spotlight		ACTIONS
-Toggle Light / Dark Mode	Spotlight		Toggle Light / Dark Mode
-Open System Settings	Spotlight		Open System Settings
-Lock Screen	Spotlight		Lock Screen
-Sleep System	Spotlight		Sleep System
-Restart RenkuOS	Spotlight		Restart RenkuOS
-No matching results	Spotlight		No results
+APPLICATIONS	Spotlight		アプリケーション
+FILES & BFS QUERIES	Spotlight		ファイル
+CALCULATOR	Spotlight		計算機
+ACTIONS	Spotlight		アクション
+Toggle Light / Dark Mode	Spotlight		ライト / ダークモード切替
+Open System Settings	Spotlight		システム設定を開く
+Lock Screen	Spotlight		画面をロック
+Sleep System	Spotlight		スリープ
+Restart RenkuOS	Spotlight		RenkuOS を再起動
+No matching results	Spotlight		一致する結果がありません
 Enter Open  ·  Alt+Enter Reveal in Tracker  ·  Esc Close	Spotlight		Enter Open  ·  Alt+Enter Tracker  ·  Esc Close
 Alt+Space	Spotlight		Alt+Space
 Light Mode	Spotlight		ライトモード
@@ -79,3 +79,45 @@ Browse...	Spotlight		参照…
 Select Folder to Exclude	Spotlight		除外するフォルダを選択
 Settings saved.	Spotlight		設定を保存しました。
 Plugins	Spotlight		プラグイン
+Search apps, files, or calculate...	Spotlight		アプリやファイルを検索、または計算...
+FILES	Spotlight		ファイル
+PLUGINS	Spotlight		プラグイン
+Open	Spotlight		開く
+Reveal in Tracker	Spotlight		Tracker で表示
+Close	Spotlight		閉じる
+Copy	Spotlight		コピー
+Run	Spotlight		実行
+Clear	Spotlight		消去
+Copied	Spotlight		コピー済み
+Done	Spotlight		完了
+Application	Spotlight		アプリケーション
+Settings	Spotlight		設定
+Calculator	Spotlight		計算機
+System	Spotlight		システム
+Plugin	Spotlight		プラグイン
+Try a different search	Spotlight		別のキーワードで検索
+Use a shorter keyword, or filter with kind:pdf or in:Desktop	Spotlight		短い語句を使うか、kind:pdf や in:Desktop で絞り込んでください
+Capture · Open Screenshot utility	Spotlight		キャプチャ · スクリーンショットを開く
+Capture · Silent delayed screenshot (3 seconds)	Spotlight		キャプチャ · 3秒後に自動で撮影
+Folder · Open /boot/home in Tracker	Spotlight		フォルダ · ホームフォルダを Tracker で開く
+Folder · Open /boot/home/Desktop in Tracker	Spotlight		フォルダ · デスクトップを Tracker で開く
+Folder · Open /boot/home/Desktop/Trash in Tracker	Spotlight		フォルダ · ゴミ箱を Tracker で開く
+Files · Permanently delete items in Trash	Spotlight		ファイル · ゴミ箱の項目を完全に削除
+Appearance · Switch between Light and Dark Mode	Spotlight		外観 · ライトモードとダークモードを切替
+Network · Copy active IPv4 address to clipboard	Spotlight		ネットワーク · 有効な IPv4 アドレスをコピー
+Packages · Run pkgman full-sync in Terminal	Spotlight		パッケージ · Terminal でシステムを更新
+Packages · Browse and install RenkuOS software	Spotlight		パッケージ · RenkuOS のソフトウェアを探す
+System · Inspect CPU, memory, and disk usage	Spotlight		システム · CPU・メモリ・ディスク使用状況を確認
+System · Launch a new Terminal window	Spotlight		システム · 新しい Terminal ウィンドウを開く
+Desktop · Quit and relaunch Tracker cleanly	Spotlight		デスクトップ · Tracker を再起動
+Desktop · Quit and relaunch Deskbar cleanly	Spotlight		デスクトップ · Deskbar を再起動
+Session · Activate screen blanker / lock	Spotlight		セッション · スクリーンセーバーを開始
+Preferences · Excluded directories, plugins, shortcut	Spotlight		設定 · 除外フォルダ・プラグイン・ショートカット
+Preferences · Appearance, Colors, Fonts, Compositor	Spotlight		設定 · 外観・カラー・フォント
+Preferences · Configure Wi-Fi, Ethernet, and DNS	Spotlight		設定 · Wi-Fi・Ethernet・DNS を設定
+Preferences · Monitor resolution and refresh rate	Spotlight		設定 · 解像度とリフレッシュレート
+Preferences · Audio output volume and alerts	Spotlight		設定 · 音量と警告音
+Preferences · Pair and manage Bluetooth devices	Spotlight		設定 · Bluetooth デバイスを管理
+Preferences · Manage global hotkeys and bindings	Spotlight		設定 · グローバルショートカットを管理
+Power · Reboot system cleanly	Spotlight		電源 · システムを再起動
+Power · Power off system cleanly	Spotlight		電源 · システムをシャットダウン

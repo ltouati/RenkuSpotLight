@@ -51,6 +51,86 @@ pub fn result_count_catalog_key(count: usize) -> &'static str {
     if count == 1 { "result" } else { "results" }
 }
 
+/// Returns the catalog key for the primary `[Enter]` action label of `item`.
+pub fn primary_action_catalog_key(item: &SearchResult, is_armed: bool) -> &'static str {
+    if is_armed {
+        return "Confirm";
+    }
+    let is_running = item.badges.iter().any(|b| b == "Running");
+    match item.action {
+        ResultAction::OpenPath(_) if is_running => "Switch",
+        ResultAction::OpenPath(_) | ResultAction::OpenUrl(_) => "Open",
+        ResultAction::CopyValue(_) => "Copy",
+        ResultAction::SystemCommand(_)
+        | ResultAction::PluginExecute { .. }
+        | ResultAction::ShellCommand(_) => "Run",
+    }
+}
+
+/// Context-aware bottom status-bar keyboard hint visibility and labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FooterHints {
+    pub enter_label_key: Option<&'static str>,
+    pub show_quicklook: bool,
+    pub show_reveal: bool,
+    pub esc_label_key: &'static str,
+}
+
+/// Computes truthful, context-aware bottom-bar keyboard hints matching the
+/// currently selected item, destructive confirmation arming, and query state.
+pub fn compute_footer_hints(
+    selected: Option<&SearchResult>,
+    is_armed: bool,
+    query_non_empty: bool,
+) -> FooterHints {
+    let enter_label_key = selected.map(|item| primary_action_catalog_key(item, is_armed));
+    let show_quicklook = !is_armed && selected.is_some_and(is_quicklook_previewable);
+    let show_reveal =
+        !is_armed && selected.is_some_and(|item| matches!(item.action, ResultAction::OpenPath(_)));
+    let esc_label_key = match resolve_escape_action(is_armed, query_non_empty) {
+        EscapeOutcome::CancelConfirmation => "Cancel",
+        EscapeOutcome::ClearQuery => "Clear",
+        EscapeOutcome::CloseWindow => "Close",
+    };
+    FooterHints {
+        enter_label_key,
+        show_quicklook,
+        show_reveal,
+        esc_label_key,
+    }
+}
+
+/// Formats a result subtitle so long filesystem paths are shortened cleanly
+/// with `~/` and a middle ellipsis (`…`) instead of slicing glyphs mid-character.
+pub fn format_compact_subtitle(subtitle: &str, max_chars: usize) -> String {
+    let normalized = if let Some(rest) = subtitle.strip_prefix("/boot/home/") {
+        format!("~/{rest}")
+    } else if subtitle == "/boot/home" {
+        "~".to_string()
+    } else {
+        subtitle.to_string()
+    };
+
+    let limit = max_chars.max(8);
+    let chars: Vec<char> = normalized.chars().collect();
+    if chars.len() <= limit {
+        return normalized;
+    }
+
+    let is_path = normalized.starts_with('/') || normalized.starts_with("~/");
+    if is_path {
+        let keep = limit - 1; // reserve 1 char for '…'
+        let head_len = (keep * 2 / 5).max(4);
+        let tail_len = keep.saturating_sub(head_len).max(3);
+        let head: String = chars[..head_len].iter().collect();
+        let tail: String = chars[chars.len().saturating_sub(tail_len)..].iter().collect();
+        format!("{head}…{tail}")
+    } else {
+        let head: String = chars[..limit - 1].iter().collect();
+        format!("{}…", head.trim_end())
+    }
+}
+
 pub fn quicklook_popout_args(path: &Path, pdf_page_zero_based: usize) -> Vec<String> {
     let path_str = path.to_string_lossy().into_owned();
     if pdf_page_zero_based > 0 {
@@ -218,5 +298,79 @@ mod tests {
 
         assert_eq!(preview_debounce_for_trigger(true), TYPING_DEBOUNCE_DELAY);
         assert_eq!(preview_debounce_for_trigger(false), Duration::ZERO);
+    }
+
+    #[test]
+    fn footer_hints_adapt_dynamically_to_selection_armed_and_empty_states() {
+        // Zero results with typed query: hide Enter/Reveal, Esc = Clear.
+        let empty = compute_footer_hints(None, false, true);
+        assert_eq!(empty.enter_label_key, None);
+        assert!(!empty.show_quicklook);
+        assert!(!empty.show_reveal);
+        assert_eq!(empty.esc_label_key, "Clear");
+
+        // Running application: Enter = Switch, Reveal = true, QuickLook = false.
+        let mut running_app = sample_result(
+            ResultCategory::Applications,
+            ResultAction::OpenPath(PathBuf::from("/boot/system/apps/Terminal")),
+        );
+        running_app.badges.push("Running".to_string());
+        let h_run = compute_footer_hints(Some(&running_app), false, false);
+        assert_eq!(h_run.enter_label_key, Some("Switch"));
+        assert!(!h_run.show_quicklook);
+        assert!(h_run.show_reveal);
+        assert_eq!(h_run.esc_label_key, "Close");
+
+        // Armed destructive system action: Enter = Confirm, no Reveal, Esc = Cancel.
+        let shutdown = sample_result(
+            ResultCategory::Actions,
+            ResultAction::SystemCommand("shutdown"),
+        );
+        let h_armed = compute_footer_hints(Some(&shutdown), true, true);
+        assert_eq!(h_armed.enter_label_key, Some("Confirm"));
+        assert!(!h_armed.show_quicklook);
+        assert!(!h_armed.show_reveal);
+        assert_eq!(h_armed.esc_label_key, "Cancel");
+
+        // Calculator hit: Enter = Copy, no Reveal.
+        let calc = sample_result(
+            ResultCategory::Calculator,
+            ResultAction::CopyValue("42".to_string()),
+        );
+        let h_calc = compute_footer_hints(Some(&calc), false, true);
+        assert_eq!(h_calc.enter_label_key, Some("Copy"));
+        assert!(!h_calc.show_reveal);
+        assert_eq!(h_calc.esc_label_key, "Clear");
+
+        // File hit: Enter = Open, QuickLook = true, Reveal = true.
+        let file = sample_result(
+            ResultCategory::Files,
+            ResultAction::OpenPath(PathBuf::from("/boot/home/Desktop/report.pdf")),
+        );
+        let h_file = compute_footer_hints(Some(&file), false, true);
+        assert_eq!(h_file.enter_label_key, Some("Open"));
+        assert!(h_file.show_quicklook);
+        assert!(h_file.show_reveal);
+    }
+
+    #[test]
+    fn compact_subtitle_shortens_home_and_middle_ellipsizes_long_paths() {
+        assert_eq!(
+            format_compact_subtitle("/boot/home/Desktop/notes.md", 40),
+            "~/Desktop/notes.md"
+        );
+        let long_path = "/boot/system/documentation/man/man3/SSL_get_quiet_shutdown.3ossl";
+        let short = format_compact_subtitle(long_path, 34);
+        assert!(short.chars().count() <= 34, "got {short}");
+        assert!(short.contains('…'), "expected middle ellipsis in {short}");
+        assert!(
+            short.ends_with(".3ossl") || short.ends_with("shutdown.3ossl"),
+            "expected leaf suffix preserved in {short}"
+        );
+
+        let long_desc = "Appearance · Switch between Light and Dark Mode";
+        let short_desc = format_compact_subtitle(long_desc, 24);
+        assert!(short_desc.chars().count() <= 24);
+        assert!(short_desc.ends_with('…'));
     }
 }
