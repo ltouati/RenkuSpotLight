@@ -12,9 +12,19 @@
 //! `{"title":"...","subtitle":"...","category":"Plugins","score":7500,"badges":["..."],"detail_lines":["..."],"copy_value":"..."}`
 
 use crate::providers::{ResultAction, ResultCategory, SearchProvider, SearchResult};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Hard per-plugin timeout during live search so a slow or hung plugin never
+/// stalls typing or background search workers.
+pub const PLUGIN_SEARCH_TIMEOUT: Duration = Duration::from_millis(400);
+const MAX_PLUGIN_STDOUT_BYTES: u64 = 64 * 1024;
 
 pub const DEFAULT_PLUGIN_DIRS: &[&str] = &[
     "/boot/home/config/non-packaged/add-ons/RenkuSpotLight",
@@ -163,20 +173,106 @@ pub fn execute_plugin_action(plugin: &Path, action_id: &str) -> Result<String, S
     }
 }
 
-impl SearchProvider for PluginProvider {
-    fn search(&self, query: &str, max_results: usize) -> Vec<SearchResult> {
-        if query.trim().is_empty() || max_results == 0 {
+/// Runs a plugin's `--query` command with bounded stdout, cancellation, and a
+/// strict wall-clock timeout. Kills and reaps the subprocess on cancel/timeout.
+pub fn run_plugin_query_bounded(
+    plugin: &Path,
+    query: &str,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Option<String> {
+    if cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let mut cmd = Command::new(plugin);
+    cmd.arg("--query")
+        .arg(query)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the plugin
+    // subprocess tree in its own process group so timeouts terminate any
+    // grandchild processes (e.g. shell subcommands) cleanly.
+    unsafe {
+        cmd.pre_exec(|| {
+            let _ = libc::setpgid(0, 0);
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().ok()?;
+    let child_pid = child.id() as libc::pid_t;
+
+    let stdout_pipe = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe
+            .take(MAX_PLUGIN_STDOUT_BYTES)
+            .read_to_end(&mut buf);
+        buf
+    });
+
+    let kill_group = |child: &mut std::process::Child| {
+        if child_pid > 1 {
+            // SAFETY: signals only the isolated process group we created above.
+            unsafe {
+                let _ = libc::kill(-child_pid, libc::SIGKILL);
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+
+    let start = Instant::now();
+    let succeeded = loop {
+        if cancel.load(Ordering::Acquire) || start.elapsed() >= timeout {
+            kill_group(&mut child);
+            break false;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(_) => {
+                kill_group(&mut child);
+                break false;
+            }
+        }
+    };
+
+    if !succeeded {
+        return None;
+    }
+    let bytes = reader.join().unwrap_or_default();
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+impl PluginProvider {
+    pub fn search_cancellable(
+        &self,
+        query: &str,
+        max_results: usize,
+        cancel: &AtomicBool,
+    ) -> Vec<SearchResult> {
+        self.search_cancellable_with_timeout(query, max_results, PLUGIN_SEARCH_TIMEOUT, cancel)
+    }
+
+    pub fn search_cancellable_with_timeout(
+        &self,
+        query: &str,
+        max_results: usize,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Vec<SearchResult> {
+        if query.trim().is_empty() || max_results == 0 || cancel.load(Ordering::Acquire) {
             return Vec::new();
         }
         let mut results = Vec::new();
         for plugin in self.discover_plugins() {
-            let Ok(output) = Command::new(&plugin).arg("--query").arg(query).output() else {
+            if cancel.load(Ordering::Acquire) {
+                return Vec::new();
+            }
+            let Some(stdout) = run_plugin_query_bounded(&plugin, query, timeout, cancel) else {
                 continue;
             };
-            if !output.status.success() {
-                continue;
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
             for line in stdout.lines().take(max_results) {
                 if let Some(res) = parse_plugin_line(line, &plugin) {
                     results.push(res);
@@ -187,6 +283,13 @@ impl SearchProvider for PluginProvider {
             }
         }
         results
+    }
+}
+
+impl SearchProvider for PluginProvider {
+    fn search(&self, query: &str, max_results: usize) -> Vec<SearchResult> {
+        let cancel = AtomicBool::new(false);
+        self.search_cancellable(query, max_results, &cancel)
     }
 }
 
@@ -252,6 +355,37 @@ mod tests {
         let feedback = execute_plugin_action(&script, "flush-now").expect("execute action");
         assert_eq!(feedback, "Cache flushed!");
         assert!(execute_plugin_action(&script, "unknown").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slow_hanging_plugin_times_out_and_does_not_block() {
+        let dir = std::env::temp_dir().join("renku_spotlight_plugin_timeout_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let script = dir.join("hang_cap.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 5\n").expect("write plugin");
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).expect("chmod");
+
+        let provider = PluginProvider::from_dirs(vec![dir.clone()]);
+        let cancel = AtomicBool::new(false);
+        let start = Instant::now();
+        let hits = provider.search_cancellable_with_timeout(
+            "anything",
+            5,
+            Duration::from_millis(80),
+            &cancel,
+        );
+        assert!(hits.is_empty());
+        assert!(
+            start.elapsed() < Duration::from_millis(700),
+            "slow plugin should be killed promptly, elapsed={:?}",
+            start.elapsed()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

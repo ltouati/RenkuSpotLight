@@ -10,10 +10,11 @@ A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in R
   - Classic RenkuOS beveled chrome (`#D8D8D8`/`#E6E6E6`, `1px #7A7A7A` outer border + `1px #FFFFFF` inner bevel, `#336698` steel-blue selection) with automatic Light and Dark mode adaptation.
   - **Moveable & Resizable:** Grab the top `12px` drag handle (or `Alt+Drag` anywhere) to move; grab the bottom-right resize grip to resize dynamically (min `560×360`).
   - **Classic RenkuOS Vertical Scrollbars:** Appear automatically on both the results list and the preview canvas, with clickable arrows, mouse-wheel scrolling, and arrow-key auto-scroll.
-  - **Full Pointer & Keyboard Ergonomics:** Single-click a row to select, double-click to open, press `Shift+Space` (or `Alt+Y` / **Quick Look**) to pop out a file in full `RenkuQuickLook`, or click **Open / Copy / Run**, **Reveal in Tracker**, **Clear**, or **Esc Close**.
+  - **Full Pointer & Keyboard Ergonomics:** Single-click a row to select, double-click to open, press `Shift+Space` (or `Alt+Y` / **Quick Look**) to pop out a file in full `RenkuQuickLook`, use `Alt+V`/`Ctrl+V` paste, `Home`/`End`, `Ctrl+A`/`E`/`U`/`K`/`W`, `PageUp`/`PageDown`, two-stage `Esc` (cancel confirmation → clear query → close), automatic dismiss-on-focus-loss, inline two-step confirmation for destructive actions (`Empty Trash`, `Restart`, `Shut Down`, `kill`), and **Reveal & Select in Tracker** (`Alt+Enter`).
 - **Pluggable `SearchProvider` Engine:**
-  - **Applications:** Scans `/boot/system/apps`, `/boot/system/preferences`, and `/boot/home/config/apps` with case-insensitive exact > prefix > word-boundary > substring > subsequence ranking.
-  - **Files (Native Live BFS `BQuery`) + Embedded Quick Look Preview:** Queries mounted BFS volumes directly through a stack-allocated RAII `BQuery` + `BVolumeRoster` C-ABI bridge and renders rich inline previews via `renku-quicklook` (`renku_quicklook::embed`) — images/RAW/HEIC, animated GIF/WebP, SVG/SVGZ + Source, Font specimens, CSV/TSV tables + Source, multi-page PDFs with `< 1/N >` paging, formatted Markdown + Source, 150+ language syntax-highlighted code, folders, BFS attributes, and non-autoplaying audio/video cover art + metadata. Decodes run asynchronously with a 16 MiB LRU cache, 3-slot GPU atlas reclamation, 90 ms typing debounce, and 0.0% idle CPU. Press `Shift+Space` (or click **Quick Look**) to pop out into full `/boot/system/apps/RenkuQuickLook` (preserving the current PDF page) and close Spotlight.
+  - **Applications & Running-App Switcher:** Scans `/boot/system/apps`, `/boot/system/preferences`, and `/boot/home/config/*` (resolving folder-packaged apps such as `Pe`, `Vision`, and `HaikuRemoteDesktop`), detects running GUI apps via `BRoster` with a live **Running** indicator, and focuses active windows via `BRoster::ActivateApp()`.
+  - **Local Frecency & Recent Launches:** Learns from your launches locally (`frecency.conf`), boosts frequently/recently used items per query prefix, and surfaces recent launches when the search bar is empty.
+  - **Files, Structured Filters & Indexed BFS Attributes + Embedded Quick Look Preview:** Runs non-blocking cancellable background queries across mounted BFS volumes (case-insensitive name globs, `kind:` / `ext:` / `in:` filters, plus indexed People `META:*`, Mail `MAIL:*`, and Media `Audio:*`/`Media:*` attributes) and timeout-guarded capability plugins. Renders rich inline previews via `renku-quicklook` (`renku_quicklook::embed`) — images/RAW/HEIC, animated GIF/WebP, SVG/SVGZ + Source, Font specimens, CSV/TSV tables + Source, multi-page PDFs with `< 1/N >` paging, formatted Markdown + Source, 150+ language syntax-highlighted code, folders, BFS attributes, and non-autoplaying audio/video cover art + metadata. Decodes run asynchronously with a 16 MiB LRU cache, 3-slot GPU atlas reclamation, 90 ms typing debounce, and 0.0% idle CPU. Press `Shift+Space` (or click **Quick Look**) to pop out into full `/boot/system/apps/RenkuQuickLook` (preserving the current PDF page) and close Spotlight.
   - **Developer & Productivity Tools (Pure Rust, zero latency):**
     - **Color Swatch & Converter:** `#336698`, `#f0a`, or `rgb(51, 102, 152)` — live beveled color swatch in the preview pane + copy Hex / CSS / Haiku `rgb_color`.
     - **Base Converter:** `0xff`, `0b101010`, `0o755`, `255 to hex`, `42 to bin`.
@@ -23,8 +24,10 @@ A fast, borderless, Spotlight-class unified launcher for **RenkuOS**, built in R
   - **Inline Calculator & Unit Converter:** Pure-Rust recursive-descent arithmetic (`+ - * / ( )`) and unit conversions (`MiB`, `GiB`, `KiB`, `bytes`, `km`/`mi`, `C`/`F`) with comma formatting and native `be_clipboard` copying.
   - **System, Desktop & Settings Actions:** Take Screenshot / Screenshot in 3s, Open Home / Desktop / Trash, Empty Trash, Toggle Light/Dark Mode, Copy Local IP Address, Check System Updates (`pkgman full-sync`), HaikuDepot, Activity Monitor, Open Terminal, Restart Tracker / Deskbar, Start Screen Saver, Direct Settings shortcuts (Network, Display, Sound, Bluetooth, Shortcuts, Appearance, Spotlight), Restart, and Shut Down.
   - **Bundled Runtime SDK Plugins (`/boot/system/add-ons/RenkuSpotLight/`):** Clock/Uptime/Sync (`clock_uptime_plugin.sh`), Process Terminator (`kill <name>` via `kill_process_plugin.sh`), and Recent Files & Tracker Bookmarks (`recent` / `bookmarks` via `recent_files_plugin.sh`).
-- **Dedicated Preferences App (`/boot/system/preferences/Spotlight`):**
-  - Open **Deskbar → Preferences → Spotlight** (or click **Settings** in the launcher top bar) to add, remove, or reset excluded directories, open the Plugins folder, or register the `Alt+Space` global shortcut.
+- **Dedicated Tabbed Preferences App (`/boot/system/preferences/Spotlight`, 0.0% idle CPU):**
+  - Open **Deskbar → Preferences → Spotlight** with native Haiku `BTabView` tabs:
+    - **General:** Toggle individual search categories, **Dismiss when clicking outside**, **Clear Recent History**, and **Install Alt+Space Shortcut**.
+    - **Privacy & Plugins:** Manage excluded directories with a native Haiku `BFilePanel` **Browse…** folder picker or path entry, reset defaults, and open the Plugins folder.
   - Persists to `/boot/home/config/settings/RenkuSpotLight/settings.conf` with sensible RenkuOS defaults:
     - `/boot/home/config/settings`
     - `/boot/home/config/cache`
@@ -86,6 +89,7 @@ Usage: renku-spotlight [options]
   --query <text>           Pre-fill the search query on startup
   --locale <locale>        Override locale (e.g. fr_FR.UTF-8, de_DE.UTF-8)
   --no-toggle              Skip single-instance toggle (allow multiple instances)
+  --keep-open              Keep window open when it loses focus (ignore dismiss-on-blur)
   --headless-frames <N>    Render N frames headlessly for GPU verification
   -h, --help               Show this help message
 ```

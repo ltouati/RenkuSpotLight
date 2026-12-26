@@ -19,6 +19,36 @@ pub const SPOTLIGHT_PREFETCH_BYTES: usize = 16 * 1024 * 1024;
 pub fn is_quicklook_previewable(item: &SearchResult) -> bool {
     matches!(item.action, ResultAction::OpenPath(_))
         && item.category != ResultCategory::Applications
+        && !item
+            .badges
+            .iter()
+            .any(|b| b == "Application" || b == "Settings" || b == "Running")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscapeOutcome {
+    CancelConfirmation,
+    ClearQuery,
+    CloseWindow,
+}
+
+/// Two-stage Escape policy:
+/// 1. If a destructive confirmation is armed -> cancel confirmation only.
+/// 2. Else if the search query is non-empty -> clear query only.
+/// 3. Else -> close Spotlight.
+pub fn resolve_escape_action(has_armed_confirmation: bool, query_non_empty: bool) -> EscapeOutcome {
+    if has_armed_confirmation {
+        EscapeOutcome::CancelConfirmation
+    } else if query_non_empty {
+        EscapeOutcome::ClearQuery
+    } else {
+        EscapeOutcome::CloseWindow
+    }
+}
+
+/// Returns the singular or plural localization catalog key for the result counter.
+pub fn result_count_catalog_key(count: usize) -> &'static str {
+    if count == 1 { "result" } else { "results" }
 }
 
 pub fn quicklook_popout_args(path: &Path, pdf_page_zero_based: usize) -> Vec<String> {
@@ -110,6 +140,40 @@ mod tests {
         assert!(!is_quicklook_previewable(&app));
         assert!(!is_quicklook_previewable(&calc));
         assert!(!is_quicklook_previewable(&sys_action));
+
+        let mut recent_app = sample_result(
+            ResultCategory::Recent,
+            ResultAction::OpenPath(PathBuf::from("/boot/system/apps/Terminal")),
+        );
+        recent_app.badges = vec!["Application".to_string()];
+        assert!(!is_quicklook_previewable(&recent_app));
+
+        let recent_file = sample_result(
+            ResultCategory::Recent,
+            ResultAction::OpenPath(PathBuf::from("/boot/home/Desktop/notes.md")),
+        );
+        assert!(is_quicklook_previewable(&recent_file));
+    }
+
+    #[test]
+    fn two_stage_escape_and_result_count_pluralization_work() {
+        assert_eq!(
+            resolve_escape_action(true, true),
+            EscapeOutcome::CancelConfirmation
+        );
+        assert_eq!(
+            resolve_escape_action(true, false),
+            EscapeOutcome::CancelConfirmation
+        );
+        assert_eq!(resolve_escape_action(false, true), EscapeOutcome::ClearQuery);
+        assert_eq!(
+            resolve_escape_action(false, false),
+            EscapeOutcome::CloseWindow
+        );
+
+        assert_eq!(result_count_catalog_key(0), "results");
+        assert_eq!(result_count_catalog_key(1), "result");
+        assert_eq!(result_count_catalog_key(2), "results");
     }
 
     #[test]

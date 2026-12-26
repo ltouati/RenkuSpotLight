@@ -27,12 +27,12 @@ Run	Spotlight		Ausfuehren
 Clear	Spotlight		Leeren
 Copied	Spotlight		Kopiert
 Excluded Directories	Spotlight		Ausgeschlossene Verzeichnisse
-Directories skipped during live search.	Spotlight		Verzeichnisse, die bei der Suche uebersprungen werden.
-Type a directory path to exclude (e.g. /boot/home/tmp)...	Spotlight		Pfad zum Ausschliessen eingeben (z.B. /boot/home/tmp)...
-Add	Spotlight		Hinzufuegen
+Directories skipped during live search.	Spotlight		Verzeichnisse, die bei der Suche übersprungen werden.
+Type a directory path to exclude (e.g. /boot/home/tmp)...	Spotlight		Pfad zum Ausschließen eingeben (z. B. /boot/home/tmp)...
+Add	Spotlight		Hinzufügen
 Remove	Spotlight		Entfernen
 Done	Spotlight		Fertig
-Reset Defaults	Spotlight		Zuruecksetzen
+Reset Defaults	Spotlight		Zurücksetzen
 Install Alt+Space Shortcut	Spotlight		Alt+Leertaste installieren
 PLUGINS	Spotlight		ERWEITERUNGEN
 Plugin	Spotlight		Erweiterung
@@ -72,3 +72,33 @@ Process	Spotlight		Prozess
 Recent	Spotlight		Zuletzt
 Bookmark	Spotlight		Lesezeichen
 Quick Look	Spotlight	Open file in full RenkuQuickLook window	Übersicht
+RECENT	Spotlight		ZULETZT
+METADATA	Spotlight		KONTAKTE, MAIL & MEDIEN
+result	Spotlight		Treffer
+Running	Spotlight		Aktiv
+Switch	Spotlight		Wechseln
+Contact	Spotlight		Kontakt
+Mail	Spotlight		Mail
+Media	Spotlight		Medien
+Confirm	Spotlight		Bestätigen
+Cancel	Spotlight		Abbrechen
+Press Enter again to confirm	Spotlight		Erneut Eingabe drücken zum Bestätigen
+Esc to cancel	Spotlight		Esc zum Abbrechen
+General	Spotlight		Allgemein
+Privacy & Plugins	Spotlight		Datenschutz & Erweiterungen
+Search Categories	Spotlight		Suchkategorien
+Applications & Settings	Spotlight		Anwendungen & Einstellungen
+Files & Folders	Spotlight		Dateien & Ordner
+Contacts, Mail & Media	Spotlight		Kontakte, Mail & Medien
+Calculator & Developer Tools	Spotlight		Rechner & Entwicklerwerkzeuge
+Capability Plugins	Spotlight		Erweiterungen
+Folder path (e.g. /boot/home/tmp)	Spotlight		Ordnerpfad (z. B. /boot/home/tmp)
+System Actions & Shortcuts	Spotlight		Systemaktionen & Kurzbefehle
+Behavior	Spotlight		Verhalten
+Dismiss when clicking outside	Spotlight		Bei Klick außerhalb schließen
+Clear Recent History	Spotlight		Verlauf löschen
+Recent history cleared.	Spotlight		Verlauf gelöscht.
+Browse...	Spotlight		Durchsuchen…
+Select Folder to Exclude	Spotlight		Ordner zum Ausschließen wählen
+Settings saved.	Spotlight		Einstellungen gespeichert.
+Plugins	Spotlight		Erweiterungen

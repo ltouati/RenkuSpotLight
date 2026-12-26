@@ -27,23 +27,29 @@ use renku_quicklook::loader::{
     AsyncLoader, LOADING_REVEAL_DELAY, PrefetchCache, PrefetchKey, should_reveal_loading_indicator,
 };
 use renku_quicklook::providers::{PreviewBody, PreviewDocument, PreviewOptions, QuickLookEngine};
+use renku_spotlight::desktop::{
+    activate_running_app, list_running_app_paths, reveal_and_select_in_tracker,
+};
+use renku_spotlight::frecency::{FrecencyStore, now_unix_secs};
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::plugins::execute_plugin_action;
 use renku_spotlight::providers::{
     ResultAction, ResultCategory, SearchEngine, SearchResult, empty_trash_dir, query_local_ipv4,
+    requires_confirmation,
 };
 use renku_spotlight::quicklook::{
-    QUICKLOOK_BINARY_PATH, SPOTLIGHT_PREFETCH_BYTES, is_quicklook_popout_shortcut,
+    EscapeOutcome, QUICKLOOK_BINARY_PATH, SPOTLIGHT_PREFETCH_BYTES, is_quicklook_popout_shortcut,
     is_quicklook_previewable, preview_debounce_for_trigger, quicklook_popout_args,
-    should_request_spotlight_frame,
+    resolve_escape_action, result_count_catalog_key, should_request_spotlight_frame,
 };
+use renku_spotlight::search_worker::AsyncSearchWorker;
 use renku_spotlight::settings::SpotlightSettings;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Cap embedded PDF rasterization for Spotlight's ~520 px pane so decodes are
 /// extra snappy while remaining razor-sharp at 1x and 2x HiDPI.
@@ -113,6 +119,17 @@ impl InlineImageCache {
 struct InlinePreviewRequest {
     path: PathBuf,
     opts: PreviewOptions,
+}
+
+struct SlowSearchRequest {
+    query: String,
+    settings: SpotlightSettings,
+    limit: usize,
+}
+
+struct SlowSearchPayload {
+    query: String,
+    results: Vec<SearchResult>,
 }
 
 #[derive(Clone)]
@@ -192,15 +209,24 @@ fn execute_inline_preview(
 }
 
 pub struct SpotlightView {
-    engine: SearchEngine,
+    engine: Arc<SearchEngine>,
+    search_worker: AsyncSearchWorker<SlowSearchRequest>,
+    async_search: bool,
     catalog: Catalog,
     ql_catalog: renku_quicklook::i18n::Catalog,
     settings: SpotlightSettings,
+    frecency: FrecencyStore,
+    running_apps: HashSet<PathBuf>,
     theme: HaikuTheme,
     icons: IconCache,
     input: TextInputState,
+    instant_results: Vec<SearchResult>,
     results: Vec<SearchResult>,
     selected_index: usize,
+    armed_confirmation: Option<usize>,
+    dismiss_on_blur: bool,
+    opened_at: Instant,
+    has_been_active: bool,
     scrollbar: ScrollBarState,
     last_track_travel: f32,
     preview_scrollbar: ScrollBarState,
@@ -234,7 +260,8 @@ impl SpotlightView {
         settings: SpotlightSettings,
         theme: HaikuTheme,
         initial_query: String,
-        async_preview: bool,
+        async_mode: bool,
+        dismiss_on_blur: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -245,6 +272,51 @@ impl SpotlightView {
                 this.reload_theme_sensitive_preview(cx);
             }
             cx.notify();
+        })
+        .detach();
+
+        cx.observe_window_activation(window, |this, win, cx| {
+            if win.is_window_active() {
+                this.has_been_active = true;
+            } else if this.dismiss_on_blur
+                && this.has_been_active
+                && this.opened_at.elapsed() >= Duration::from_millis(350)
+            {
+                this.search_worker.cancel_current();
+                this.ql_loader.cancel_current();
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let engine = Arc::new(engine);
+        let search_engine_worker = Arc::clone(&engine);
+        let (search_worker, search_rx) =
+            AsyncSearchWorker::new(move |req: SlowSearchRequest, cancel: &AtomicBool| {
+                let results =
+                    search_engine_worker.search_slow(&req.query, req.limit, &req.settings, cancel);
+                SlowSearchPayload {
+                    query: req.query,
+                    results,
+                }
+            });
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(resp) = search_rx.recv().await {
+                let alive = this
+                    .update(cx, |view, cx| {
+                        if view.search_worker.active_generation() == resp.generation
+                            && view.input.text().trim() == resp.payload.query.trim()
+                        {
+                            view.apply_slow_search_results(resp.payload.results, cx);
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
         })
         .detach();
 
@@ -274,22 +346,31 @@ impl SpotlightView {
         })
         .detach();
 
+        let frecency = FrecencyStore::load_default();
+        let running_apps = list_running_app_paths();
         let input = TextInputState::new(initial_query);
-        let results = engine.search_filtered(input.text(), 15, &settings);
         let focus_handle = cx.focus_handle();
-        let mut scrollbar = ScrollBarState::new();
-        scrollbar.update_bounds(results.len(), 6);
+        let scrollbar = ScrollBarState::new();
 
         let mut view = Self {
             engine,
+            search_worker,
+            async_search: async_mode,
             catalog,
             ql_catalog,
             settings,
+            frecency,
+            running_apps,
             theme,
             icons: IconCache::new(),
             input,
-            results,
+            instant_results: Vec::new(),
+            results: Vec::new(),
             selected_index: 0,
+            armed_confirmation: None,
+            dismiss_on_blur,
+            opened_at: Instant::now(),
+            has_been_active: window.is_window_active(),
             scrollbar,
             last_track_travel: 200.0,
             preview_scrollbar: ScrollBarState::new(),
@@ -298,7 +379,7 @@ impl SpotlightView {
             status_feedback: None,
             ql_engine,
             ql_loader,
-            async_preview,
+            async_preview: async_mode,
             ql_target_path: None,
             ql_pdf_page: 0,
             ql_show_source: false,
@@ -312,7 +393,7 @@ impl SpotlightView {
             ql_anim_started_at: Instant::now(),
             ql_anim_frame_idx: 0,
         };
-        view.sync_quicklook_selection(false, cx);
+        view.refresh_results(false, cx);
         view
     }
 
@@ -640,6 +721,7 @@ impl SpotlightView {
             0
         };
         let args = quicklook_popout_args(path, page);
+        self.search_worker.cancel_current();
         self.ql_loader.cancel_current();
         let bin = if Path::new(QUICKLOOK_BINARY_PATH).exists() {
             QUICKLOOK_BINARY_PATH
@@ -650,19 +732,81 @@ impl SpotlightView {
         cx.quit();
     }
 
+    fn apply_slow_search_results(&mut self, slow: Vec<SearchResult>, cx: &mut Context<Self>) {
+        let prev_selected_action = self
+            .results
+            .get(self.selected_index)
+            .map(|r| r.action.clone());
+        let now = now_unix_secs();
+        let merged = SearchEngine::merge_results(
+            self.instant_results.clone(),
+            slow,
+            &self.frecency,
+            self.input.text(),
+            now,
+        );
+        self.results = merged;
+        self.armed_confirmation = None;
+        if let Some(prev_act) = prev_selected_action
+            && let Some(pos) = self.results.iter().position(|r| r.action == prev_act)
+        {
+            self.selected_index = pos;
+        } else {
+            self.selected_index = 0;
+            self.scrollbar.offset = 0;
+        }
+        self.scrollbar
+            .update_bounds(self.results.len(), self.scrollbar.visible_items.max(1));
+        self.scrollbar.ensure_visible(self.selected_index);
+        self.sync_quicklook_selection(false, cx);
+    }
+
     fn refresh_results(&mut self, from_typing: bool, cx: &mut Context<Self>) {
-        self.results = self
-            .engine
-            .search_filtered(self.input.text(), 15, &self.settings);
+        let query = self.input.text().to_string();
+        let now = now_unix_secs();
+        self.instant_results = self.engine.search_instant(
+            &query,
+            15,
+            &self.settings,
+            &self.frecency,
+            &self.running_apps,
+            now,
+        );
+        self.results = self.instant_results.clone();
         self.selected_index = 0;
+        self.armed_confirmation = None;
         self.scrollbar.offset = 0;
         self.scrollbar
             .update_bounds(self.results.len(), self.scrollbar.visible_items.max(1));
         self.status_feedback = None;
+
+        if query.trim().is_empty() {
+            self.search_worker.cancel_current();
+        } else if self.async_search {
+            self.search_worker.submit(SlowSearchRequest {
+                query,
+                settings: self.settings.clone(),
+                limit: 15,
+            });
+        } else {
+            let cancel = AtomicBool::new(false);
+            let slow = self.engine.search_slow(&query, 15, &self.settings, &cancel);
+            self.results = SearchEngine::merge_results(
+                self.instant_results.clone(),
+                slow,
+                &self.frecency,
+                &query,
+                now,
+            );
+            self.scrollbar
+                .update_bounds(self.results.len(), self.scrollbar.visible_items.max(1));
+        }
+
         self.sync_quicklook_selection(from_typing, cx);
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.armed_confirmation = None;
         if self.results.is_empty() {
             self.selected_index = 0;
             self.scrollbar.offset = 0;
@@ -676,18 +820,39 @@ impl SpotlightView {
         self.sync_quicklook_selection(false, cx);
     }
 
+    fn record_frecency_launch(&mut self, item: &SearchResult) {
+        self.frecency
+            .record_launch(item, self.input.text(), now_unix_secs());
+        let _ = self.frecency.save_default();
+    }
+
     fn execute_index(&mut self, idx: usize, reveal_in_tracker: bool, cx: &mut Context<Self>) {
         let Some(item) = self.results.get(idx).cloned() else {
             return;
         };
-        match item.action {
+        if !reveal_in_tracker && requires_confirmation(&item) {
+            if self.armed_confirmation != Some(idx) {
+                self.armed_confirmation = Some(idx);
+                self.status_feedback = None;
+                return;
+            }
+            self.armed_confirmation = None;
+        } else {
+            self.armed_confirmation = None;
+        }
+
+        match item.action.clone() {
             ResultAction::OpenPath(path) => {
-                let target = if reveal_in_tracker {
-                    path.parent().unwrap_or(&path).to_path_buf()
+                self.search_worker.cancel_current();
+                self.ql_loader.cancel_current();
+                if reveal_in_tracker {
+                    let _ = reveal_and_select_in_tracker(&path);
                 } else {
-                    path
-                };
-                let _ = Command::new("/bin/open").arg(&target).spawn();
+                    self.record_frecency_launch(&item);
+                    if !self.running_apps.contains(&path) || !activate_running_app(&path) {
+                        let _ = Command::new("/bin/open").arg(&path).spawn();
+                    }
+                }
                 cx.quit();
             }
             ResultAction::CopyValue(val) => {
@@ -725,7 +890,9 @@ impl SpotlightView {
                     .spawn();
                 cx.quit();
             }
-            ResultAction::SystemCommand(cmd) => match cmd {
+            ResultAction::SystemCommand(cmd) => {
+                self.record_frecency_launch(&item);
+                match cmd {
                 "toggle-theme" => {
                     let next = if self.theme.is_dark() {
                         HaikuTheme::light()
@@ -890,12 +1057,32 @@ impl SpotlightView {
                 _ => {
                     self.status_feedback = Some(self.catalog.tr(&item.title).to_string());
                 }
-            },
+            }
+            }
+        }
+    }
+
+    fn copy_selected_or_query(&mut self, cx: &mut Context<Self>) {
+        let copy_str = self.results.get(self.selected_index).and_then(|item| {
+            match &item.action {
+                ResultAction::CopyValue(v) => Some(v.clone()),
+                ResultAction::OpenPath(p) => Some(p.display().to_string()),
+                ResultAction::OpenUrl(u) => Some(u.clone()),
+                ResultAction::ShellCommand(c) => Some(c.clone()),
+                _ => None,
+            }
+        }).or_else(|| {
+            (!self.input.is_empty()).then(|| self.input.text().to_string())
+        });
+        if let Some(val) = copy_str {
+            cx.write_to_clipboard(ClipboardItem::new_string(val.clone()));
+            self.status_feedback = Some(format!("{}: {}", self.catalog.tr("Copied"), val));
         }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let mods = &event.keystroke.modifiers;
+        let cmd_mod = mods.control || mods.alt || mods.platform;
         if is_quicklook_popout_shortcut(
             event.keystroke.key.as_str(),
             mods.shift,
@@ -906,7 +1093,59 @@ impl SpotlightView {
             self.popout_quicklook(self.selected_index, cx);
             return;
         }
-        match event.keystroke.key.as_str() {
+        let key_low = event.keystroke.key.to_ascii_lowercase();
+        if cmd_mod {
+            match key_low.as_str() {
+                "v" => {
+                    if let Some(item) = cx.read_from_clipboard()
+                        && let Some(text) = item.text()
+                        && self.input.insert_sanitized_single_line(&text)
+                    {
+                        self.refresh_results(true, cx);
+                        cx.notify();
+                    }
+                    return;
+                }
+                "c" => {
+                    self.copy_selected_or_query(cx);
+                    cx.notify();
+                    return;
+                }
+                "a" if mods.control => {
+                    self.input.move_home();
+                    cx.notify();
+                    return;
+                }
+                "e" if mods.control => {
+                    self.input.move_end();
+                    cx.notify();
+                    return;
+                }
+                "u" if mods.control => {
+                    if self.input.delete_to_start() {
+                        self.refresh_results(true, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                "k" if mods.control => {
+                    if self.input.delete_to_end() {
+                        self.refresh_results(true, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                "w" if mods.control => {
+                    if self.input.delete_prev_word() {
+                        self.refresh_results(true, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match key_low.as_str() {
             "up" => {
                 self.move_selection(-1, cx);
                 cx.notify();
@@ -915,12 +1154,30 @@ impl SpotlightView {
                 self.move_selection(1, cx);
                 cx.notify();
             }
+            "pageup" => {
+                let step = -(self.scrollbar.visible_items.max(1) as isize);
+                self.move_selection(step, cx);
+                cx.notify();
+            }
+            "pagedown" => {
+                let step = self.scrollbar.visible_items.max(1) as isize;
+                self.move_selection(step, cx);
+                cx.notify();
+            }
             "left" => {
                 self.input.move_left();
                 cx.notify();
             }
             "right" => {
                 self.input.move_right();
+                cx.notify();
+            }
+            "home" => {
+                self.input.move_home();
+                cx.notify();
+            }
+            "end" => {
+                self.input.move_end();
                 cx.notify();
             }
             "backspace" => {
@@ -940,10 +1197,25 @@ impl SpotlightView {
                 self.execute_index(self.selected_index, reveal, cx);
                 cx.notify();
             }
-            "escape" => {
-                self.ql_loader.cancel_current();
-                cx.quit();
-            }
+            "escape" => match resolve_escape_action(
+                self.armed_confirmation.is_some(),
+                !self.input.is_empty(),
+            ) {
+                EscapeOutcome::CancelConfirmation => {
+                    self.armed_confirmation = None;
+                    cx.notify();
+                }
+                EscapeOutcome::ClearQuery => {
+                    self.input.clear();
+                    self.refresh_results(false, cx);
+                    cx.notify();
+                }
+                EscapeOutcome::CloseWindow => {
+                    self.search_worker.cancel_current();
+                    self.ql_loader.cancel_current();
+                    cx.quit();
+                }
+            },
             _ => {
                 if let Some(ch) = &event.keystroke.key_char
                     && !mods.control
@@ -1037,9 +1309,11 @@ impl SpotlightView {
 
     fn badge_color(&self, cat: ResultCategory) -> u32 {
         match cat {
+            ResultCategory::Recent => 0x2f855a,
             ResultCategory::Calculator => 0x16a394,
             ResultCategory::Applications => self.theme.control_highlight,
             ResultCategory::Files => 0xd98a12,
+            ResultCategory::Metadata => 0x00897b,
             ResultCategory::Plugins => 0x7e57c2,
             ResultCategory::Actions => 0x5c6bc0,
         }
@@ -1047,9 +1321,11 @@ impl SpotlightView {
 
     fn badge_glyph(cat: ResultCategory) -> &'static str {
         match cat {
+            ResultCategory::Recent => "*",
             ResultCategory::Calculator => "=",
             ResultCategory::Applications => "A",
             ResultCategory::Files => "F",
+            ResultCategory::Metadata => "@",
             ResultCategory::Plugins => "P",
             ResultCategory::Actions => ">",
         }
@@ -1166,59 +1442,90 @@ impl SpotlightView {
                 } else {
                     tint_color(row_bg, 1.07)
                 };
+                let is_running = item.badges.iter().any(|b| b == "Running");
 
-                items_col = items_col.child(
-                    div()
-                        .w_full()
-                        .h(px(m.list_row_height))
-                        .px(px(14.0))
-                        .py(px(9.0))
-                        .bg(rgb(row_bg))
-                        .border_b_1()
-                        .border_color(rgb(row_divider))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, _win, cx| {
-                                this.selected_index = idx;
-                                this.sync_quicklook_selection(false, cx);
-                                if ev.click_count >= 2 {
-                                    let reveal = ev.modifiers.alt || ev.modifiers.platform;
-                                    this.execute_index(idx, reveal, cx);
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .child(icon_el)
-                        .child(
-                            div()
-                                .flex_1()
-                                .pr(px(6.0))
-                                .overflow_hidden()
-                                .flex()
-                                .flex_col()
-                                .justify_center()
-                                .gap(px(3.0))
-                                .child(
-                                    div()
-                                        .whitespace_nowrap()
-                                        .text_size(px(m.plain_font))
-                                        .text_color(rgb(title_fg))
-                                        .child(title),
-                                )
-                                .child(
-                                    div()
-                                        .whitespace_nowrap()
-                                        .pb(px(3.0))
-                                        .text_size(px(m.sub_font))
-                                        .text_color(rgb(sub_fg))
-                                        .child(item.subtitle),
-                                ),
-                        ),
-                );
+                let mut row_el = div()
+                    .w_full()
+                    .h(px(m.list_row_height))
+                    .px(px(14.0))
+                    .py(px(9.0))
+                    .bg(rgb(row_bg))
+                    .border_b_1()
+                    .border_color(rgb(row_divider))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _win, cx| {
+                            this.selected_index = idx;
+                            this.armed_confirmation = None;
+                            this.sync_quicklook_selection(false, cx);
+                            if ev.click_count >= 2 {
+                                let reveal = ev.modifiers.alt || ev.modifiers.platform;
+                                this.execute_index(idx, reveal, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(icon_el)
+                    .child(
+                        div()
+                            .flex_1()
+                            .pr(px(6.0))
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_size(px(m.plain_font))
+                                    .text_color(rgb(title_fg))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .pb(px(3.0))
+                                    .text_size(px(m.sub_font))
+                                    .text_color(rgb(sub_fg))
+                                    .child(item.subtitle),
+                            ),
+                    );
+                if is_running {
+                    let dot_col = if self.theme.is_dark() {
+                        0x4ade80
+                    } else {
+                        0x15803d
+                    };
+                    let pill_fg = if selected {
+                        self.theme.list_selected_text
+                    } else if self.theme.is_dark() {
+                        0x4ade80
+                    } else {
+                        0x15803d
+                    };
+                    row_el = row_el.child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(div().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(rgb(dot_col)))
+                            .child(
+                                div()
+                                    .pb(px(2.0))
+                                    .text_size(px(m.sub_font))
+                                    .text_color(rgb(pill_fg))
+                                    .child(self.catalog.tr("Running").to_string()),
+                            ),
+                    );
+                }
+                items_col = items_col.child(row_el);
             }
         }
 
@@ -1632,14 +1939,21 @@ impl SpotlightView {
 
         let heading = self.catalog.tr(&selected.detail_heading).to_string();
         let selected_idx = self.selected_index;
-        let primary_label = match selected.action {
-            ResultAction::OpenPath(_) | ResultAction::OpenUrl(_) => {
-                self.catalog.tr("Open").to_string()
+        let is_armed = self.armed_confirmation == Some(selected_idx);
+        let is_running = selected.badges.iter().any(|b| b == "Running");
+        let primary_label = if is_armed {
+            self.catalog.tr("Confirm").to_string()
+        } else {
+            match selected.action {
+                ResultAction::OpenPath(_) if is_running => self.catalog.tr("Switch").to_string(),
+                ResultAction::OpenPath(_) | ResultAction::OpenUrl(_) => {
+                    self.catalog.tr("Open").to_string()
+                }
+                ResultAction::CopyValue(_) => self.catalog.tr("Copy").to_string(),
+                ResultAction::SystemCommand(_)
+                | ResultAction::PluginExecute { .. }
+                | ResultAction::ShellCommand(_) => self.catalog.tr("Run").to_string(),
             }
-            ResultAction::CopyValue(_) => self.catalog.tr("Copy").to_string(),
-            ResultAction::SystemCommand(_)
-            | ResultAction::PluginExecute { .. }
-            | ResultAction::ShellCommand(_) => self.catalog.tr("Run").to_string(),
         };
         let has_path = matches!(selected.action, ResultAction::OpenPath(_));
 
@@ -1746,6 +2060,54 @@ impl SpotlightView {
                 )),
             );
 
+        if is_armed {
+            let warn_bg = if self.theme.is_dark() {
+                0x451a1a
+            } else {
+                0xfef2f2
+            };
+            let warn_border = if self.theme.is_dark() {
+                0xef4444
+            } else {
+                0xdc2626
+            };
+            let warn_fg = if self.theme.is_dark() {
+                0xfecaca
+            } else {
+                0x991b1b
+            };
+            pane = pane.child(
+                div()
+                    .w_full()
+                    .bg(rgb(warn_bg))
+                    .border_1()
+                    .border_color(rgb(warn_border))
+                    .rounded(px(2.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_size(px(m.plain_font))
+                            .text_color(rgb(warn_fg))
+                            .child(format!(
+                                "{}: {}",
+                                self.catalog.tr("Press Enter again to confirm"),
+                                self.catalog.tr(&selected.title)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(m.sub_font))
+                            .text_color(rgb(warn_fg))
+                            .child(self.catalog.tr("Esc to cancel").to_string()),
+                    ),
+            );
+        }
+
         let mut actions_row = div().flex().flex_row().items_center().gap(px(10.0)).child(
             renku_button(
                 &self.theme,
@@ -1757,6 +2119,18 @@ impl SpotlightView {
                 }),
             ),
         );
+
+        if is_armed {
+            actions_row = actions_row.child(renku_button(
+                &self.theme,
+                self.catalog.tr("Cancel"),
+                ButtonStyle::Standard,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.armed_confirmation = None;
+                    cx.notify();
+                }),
+            ));
+        }
 
         if has_path {
             actions_row = actions_row.child(renku_button(
@@ -1772,9 +2146,15 @@ impl SpotlightView {
 
         pane = pane.child(actions_row);
 
-        if !selected.detail_lines.is_empty() {
+        let extra_lines: Vec<&String> = selected
+            .detail_lines
+            .iter()
+            .filter(|line| line.as_str() != selected.subtitle.as_str())
+            .take(10)
+            .collect();
+        if !extra_lines.is_empty() {
             let mut body = div().flex().flex_col().gap(px(4.0));
-            for line in selected.detail_lines.iter().take(10) {
+            for line in extra_lines {
                 body = body.child(
                     div()
                         .text_size(px(m.plain_font))
@@ -2043,6 +2423,7 @@ impl Render for SpotlightView {
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|this, _ev, _win, cx| {
+                                                    this.search_worker.cancel_current();
                                                     this.ql_loader.cancel_current();
                                                     cx.quit();
                                                 }),
@@ -2071,7 +2452,9 @@ impl Render for SpotlightView {
                                             .child(format!(
                                                 "{} {}",
                                                 self.results.len(),
-                                                self.catalog.tr("results")
+                                                self.catalog.tr(result_count_catalog_key(
+                                                    self.results.len()
+                                                ))
                                             )),
                                     )
                                     .child(

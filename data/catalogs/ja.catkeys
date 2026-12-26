@@ -48,3 +48,34 @@ Process	Spotlight		プロセス
 Recent	Spotlight		最近使った項目
 Bookmark	Spotlight		ブックマーク
 Quick Look	Spotlight	Open file in full RenkuQuickLook window	クイックルック
+RECENT	Spotlight		最近
+METADATA	Spotlight		連絡先・メール・メディア
+result	Spotlight		件
+results	Spotlight		件
+Running	Spotlight		実行中
+Switch	Spotlight		切替
+Contact	Spotlight		連絡先
+Mail	Spotlight		メール
+Media	Spotlight		メディア
+Confirm	Spotlight		確認
+Cancel	Spotlight		キャンセル
+Press Enter again to confirm	Spotlight		もう一度 Enter を押して確認
+Esc to cancel	Spotlight		Esc でキャンセル
+General	Spotlight		一般
+Privacy & Plugins	Spotlight		プライバシーと拡張機能
+Search Categories	Spotlight		検索カテゴリ
+Applications & Settings	Spotlight		アプリケーションと設定
+Files & Folders	Spotlight		ファイルとフォルダ
+Contacts, Mail & Media	Spotlight		連絡先・メール・メディア
+Calculator & Developer Tools	Spotlight		計算機と開発ツール
+Capability Plugins	Spotlight		プラグイン拡張
+Folder path (e.g. /boot/home/tmp)	Spotlight		フォルダパス (例: /boot/home/tmp)
+System Actions & Shortcuts	Spotlight		システムアクション
+Behavior	Spotlight		動作
+Dismiss when clicking outside	Spotlight		ウィンドウ外クリックで閉じる
+Clear Recent History	Spotlight		履歴を消去
+Recent history cleared.	Spotlight		履歴を消去しました。
+Browse...	Spotlight		参照…
+Select Folder to Exclude	Spotlight		除外するフォルダを選択
+Settings saved.	Spotlight		設定を保存しました。
+Plugins	Spotlight		プラグイン

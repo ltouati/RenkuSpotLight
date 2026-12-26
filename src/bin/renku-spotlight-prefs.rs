@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! RenkuOS Spotlight Preferences preflet (`/boot/system/preferences/Spotlight`)
-//! built on `renku-kit` (authentic Haiku `BTextControl`, `BButton`, `HaikuControlLook`).
+//! built on `renku-kit` (authentic Haiku `BTabView`, `BCheckBox`, `BTextControl`,
+//! `BButton`, `BScrollBar`, `HaikuControlLook`) with demand-driven 0% idle CPU.
 
 use gpui::{
     AppContext, Application, Bounds, Context, FocusHandle, Focusable, InteractiveElement,
@@ -12,10 +13,13 @@ use gpui::{
 };
 use gpui_renku::RenkuPlatform;
 use renku_kit::{
-    B_DARKEN_2_TINT, ButtonStyle, ControlState, HaikuTheme, ScrollBarState, TextAlignment,
-    TextInputState, recessed_outer_frame, renku_button, renku_separator, renku_string_view,
+    B_DARKEN_2_TINT, ButtonStyle, ControlState, HaikuTheme, ScrollBarState, TabViewState,
+    TextAlignment, TextInputState, recessed_outer_frame, renku_button, renku_checkbox,
+    renku_group_frame, renku_separator, renku_string_view, renku_tab_view,
     renku_text_control_with_state, renku_vertical_scrollbar, tint_color,
 };
+use renku_spotlight::desktop::pick_directory_dialog;
+use renku_spotlight::frecency::FrecencyStore;
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::plugins::{DEFAULT_PLUGIN_DIRS, PluginProvider};
 use renku_spotlight::settings::SpotlightSettings;
@@ -28,16 +32,24 @@ struct SpotlightPrefsView {
     catalog: Catalog,
     theme: HaikuTheme,
     settings: SpotlightSettings,
+    tabs: TabViewState,
     plugin_count: usize,
     input: TextInputState,
     scrollbar: ScrollBarState,
     last_track_travel: f32,
+    browsing_folder: bool,
     status_feedback: Option<String>,
     focus_handle: FocusHandle,
 }
 
 impl SpotlightPrefsView {
-    fn new(catalog: Catalog, theme: HaikuTheme, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        catalog: Catalog,
+        theme: HaikuTheme,
+        initial_tab: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe_window_appearance(window, |this, _win, cx| {
             this.theme = HaikuTheme::from_system();
             cx.notify();
@@ -45,15 +57,22 @@ impl SpotlightPrefsView {
         .detach();
         let settings = SpotlightSettings::load_default();
         let plugin_count = PluginProvider::default_renku().discover_plugins().len();
-        let scrollbar = ScrollBarState::with_bounds(settings.excluded_dirs.len(), 7);
+        let scrollbar = ScrollBarState::with_bounds(settings.excluded_dirs.len(), 6);
+        let mut tabs = TabViewState::new(vec![
+            catalog.tr("General").to_string(),
+            catalog.tr("Privacy & Plugins").to_string(),
+        ]);
+        tabs.select(initial_tab);
         Self {
             catalog,
             theme,
             settings,
+            tabs,
             plugin_count,
             input: TextInputState::new(""),
             scrollbar,
             last_track_travel: 160.0,
+            browsing_folder: false,
             status_feedback: None,
             focus_handle: cx.focus_handle(),
         }
@@ -115,9 +134,89 @@ impl SpotlightPrefsView {
         }
     }
 
+    fn launch_folder_picker(&mut self, cx: &mut Context<Self>) {
+        if self.browsing_folder {
+            return;
+        }
+        self.browsing_folder = true;
+        let title = self.catalog.tr("Select Folder to Exclude").to_string();
+        let initial_dir = if !self.input.is_empty() && std::path::Path::new(self.input.text()).is_dir() {
+            self.input.text().to_string()
+        } else {
+            "/boot/home".to_string()
+        };
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_directory_dialog(&initial_dir, &title) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.browsing_folder = false;
+                if let Some(dir) = picked
+                    && view.settings.add_excluded_dir(&dir)
+                {
+                    view.save();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        match event.keystroke.key.as_str() {
-            "escape" => cx.quit(),
+        let mods = &event.keystroke.modifiers;
+        let key_low = event.keystroke.key.to_ascii_lowercase();
+        if key_low == "escape" {
+            cx.quit();
+            return;
+        }
+        if self.tabs.selected != 1 {
+            return;
+        }
+        let cmd_mod = mods.control || mods.alt || mods.platform;
+        if cmd_mod {
+            match key_low.as_str() {
+                "v" => {
+                    if let Some(item) = cx.read_from_clipboard()
+                        && let Some(text) = item.text()
+                        && self.input.insert_sanitized_single_line(&text)
+                    {
+                        cx.notify();
+                    }
+                    return;
+                }
+                "a" if mods.control => {
+                    self.input.move_home();
+                    cx.notify();
+                    return;
+                }
+                "e" if mods.control => {
+                    self.input.move_end();
+                    cx.notify();
+                    return;
+                }
+                "u" if mods.control => {
+                    if self.input.delete_to_start() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                "k" if mods.control => {
+                    if self.input.delete_to_end() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                "w" if mods.control => {
+                    if self.input.delete_prev_word() {
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match key_low.as_str() {
             "left" => {
                 self.input.move_left();
                 cx.notify();
@@ -126,13 +225,23 @@ impl SpotlightPrefsView {
                 self.input.move_right();
                 cx.notify();
             }
-            "backspace" => {
-                self.input.backspace();
+            "home" => {
+                self.input.move_home();
                 cx.notify();
             }
-            "delete" => {
-                self.input.delete();
+            "end" => {
+                self.input.move_end();
                 cx.notify();
+            }
+            "backspace" => {
+                if self.input.backspace() {
+                    cx.notify();
+                }
+            }
+            "delete" => {
+                if self.input.delete() {
+                    cx.notify();
+                }
             }
             "enter" => {
                 if self.settings.add_excluded_dir(self.input.text()) {
@@ -143,8 +252,8 @@ impl SpotlightPrefsView {
             }
             _ => {
                 if let Some(ch) = &event.keystroke.key_char
-                    && !event.keystroke.modifiers.control
-                    && !event.keystroke.modifiers.alt
+                    && !mods.control
+                    && !mods.alt
                 {
                     self.input.insert_str(ch);
                     cx.notify();
@@ -152,25 +261,190 @@ impl SpotlightPrefsView {
             }
         }
     }
-}
 
-impl Focusable for SpotlightPrefsView {
-    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn render_general_tab(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let m = self.theme.metrics();
+        let cat_left = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(renku_checkbox(
+                &self.theme,
+                self.catalog.tr("Applications & Settings"),
+                self.settings.enable_applications,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.settings.enable_applications = !this.settings.enable_applications;
+                    this.save();
+                    cx.notify();
+                }),
+            ))
+            .child(renku_checkbox(
+                &self.theme,
+                self.catalog.tr("Files & Folders"),
+                self.settings.enable_files,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.settings.enable_files = !this.settings.enable_files;
+                    this.save();
+                    cx.notify();
+                }),
+            ))
+            .child(renku_checkbox(
+                &self.theme,
+                self.catalog.tr("Contacts, Mail & Media"),
+                self.settings.enable_metadata,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.settings.enable_metadata = !this.settings.enable_metadata;
+                    this.save();
+                    cx.notify();
+                }),
+            ));
+
+        let cat_right = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(renku_checkbox(
+                &self.theme,
+                self.catalog.tr("Calculator & Developer Tools"),
+                self.settings.enable_calculator,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.settings.enable_calculator = !this.settings.enable_calculator;
+                    this.save();
+                    cx.notify();
+                }),
+            ))
+            .child(renku_checkbox(
+                &self.theme,
+                self.catalog.tr("Capability Plugins"),
+                self.settings.enable_plugins,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.settings.enable_plugins = !this.settings.enable_plugins;
+                    this.save();
+                    cx.notify();
+                }),
+            ))
+            .child(renku_checkbox(
+                &self.theme,
+                self.catalog.tr("System Actions & Shortcuts"),
+                self.settings.enable_actions,
+                cx.listener(|this, _ev, _win, cx| {
+                    this.settings.enable_actions = !this.settings.enable_actions;
+                    this.save();
+                    cx.notify();
+                }),
+            ));
+
+        let categories_box = renku_group_frame(
+            &self.theme,
+            div()
+                .w_full()
+                .p(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_size(px(m.plain_font))
+                        .text_color(rgb(self.theme.panel_text))
+                        .child(self.catalog.tr("Search Categories").to_string()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .gap(px(16.0))
+                        .child(cat_left)
+                        .child(cat_right),
+                ),
+        );
+
+        let behavior_box = renku_group_frame(
+            &self.theme,
+            div()
+                .w_full()
+                .p(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_size(px(m.plain_font))
+                        .text_color(rgb(self.theme.panel_text))
+                        .child(self.catalog.tr("Behavior").to_string()),
+                )
+                .child(renku_checkbox(
+                    &self.theme,
+                    self.catalog.tr("Dismiss when clicking outside"),
+                    self.settings.dismiss_on_blur,
+                    cx.listener(|this, _ev, _win, cx| {
+                        this.settings.dismiss_on_blur = !this.settings.dismiss_on_blur;
+                        this.save();
+                        cx.notify();
+                    }),
+                ))
+                .child(renku_separator(&self.theme))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(renku_button(
+                            &self.theme,
+                            self.catalog.tr("Clear Recent History"),
+                            ButtonStyle::Standard,
+                            cx.listener(|this, _ev, _win, cx| {
+                                match FrecencyStore::clear_default_file() {
+                                    Ok(()) => {
+                                        this.status_feedback = Some(
+                                            this.catalog
+                                                .tr("Recent history cleared.")
+                                                .to_string(),
+                                        );
+                                    }
+                                    Err(err) => {
+                                        this.status_feedback = Some(format!("Error: {err}"));
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(renku_button(
+                            &self.theme,
+                            self.catalog.tr("Install Alt+Space Shortcut"),
+                            ButtonStyle::Default,
+                            cx.listener(|this, _ev, _win, cx| {
+                                let bin = shortcut::resolve_install_binary_path(None);
+                                match shortcut::install_global_shortcut(&bin) {
+                                    Ok(msg) => this.status_feedback = Some(msg),
+                                    Err(err) => this.status_feedback = Some(err),
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                ),
+        );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(categories_box)
+            .child(behavior_box)
     }
-}
 
-impl Render for SpotlightPrefsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus_handle.is_focused(window) {
-            window.focus(&self.focus_handle, cx);
-        }
-        window.request_animation_frame();
-
+    fn render_privacy_tab(&mut self, list_h: f32, cx: &mut Context<Self>) -> gpui::Div {
         let m = self.theme.metrics();
         let border_col = tint_color(self.theme.panel_bg, B_DARKEN_2_TINT);
-        let row_h = m.plain_font + 22.0;
-        let list_h = 250.0_f32;
+        let row_h = m.plain_font + 20.0;
         let visible_rows = (list_h / row_h).floor().max(1.0) as usize;
         self.scrollbar
             .update_bounds(self.settings.excluded_dirs.len(), visible_rows);
@@ -197,7 +471,7 @@ impl Render for SpotlightPrefsView {
                 div()
                     .w_full()
                     .h(px(row_h))
-                    .px(px(14.0))
+                    .px(px(12.0))
                     .border_b_1()
                     .border_color(rgb(row_divider))
                     .flex()
@@ -207,7 +481,9 @@ impl Render for SpotlightPrefsView {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .pb(px(3.0))
+                            .pb(px(2.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .text_size(px(m.plain_font))
                             .text_color(rgb(self.theme.doc_text))
                             .child(dir),
@@ -269,28 +545,16 @@ impl Render for SpotlightPrefsView {
             ));
         }
 
-        let list = div().flex_1().w_full().child(recessed_outer_frame(
-            &self.theme,
-            true,
-            scroll_inner,
-        ));
-
-        let mut root = div()
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+        div()
             .size_full()
-            .bg(rgb(self.theme.panel_bg))
-            .p(px(m.window_spacing + 2.0))
             .flex()
             .flex_col()
-            .gap(px(m.item_spacing))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(2.0))
                     .child(renku_string_view(
                         &self.theme,
                         self.catalog.tr("Excluded Directories"),
@@ -313,17 +577,31 @@ impl Render for SpotlightPrefsView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(div().flex_1().child(renku_text_control_with_state(
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .child(renku_text_control_with_state(
+                                &self.theme,
+                                &self.input,
+                                self.catalog.tr("Folder path (e.g. /boot/home/tmp)"),
+                                m.plain_font,
+                                ControlState::FOCUSED,
+                                None,
+                            )),
+                    )
+                    .child(div().flex_shrink_0().child(renku_button(
                         &self.theme,
-                        &self.input,
-                        self.catalog
-                            .tr("Type a directory path to exclude (e.g. /boot/home/tmp)..."),
-                        m.plain_font,
-                        ControlState::FOCUSED,
-                        None,
+                        self.catalog.tr("Browse..."),
+                        ButtonStyle::Standard,
+                        cx.listener(|this, _ev, _win, cx| {
+                            this.launch_folder_picker(cx);
+                            cx.notify();
+                        }),
                     )))
-                    .child(renku_button(
+                    .child(div().flex_shrink_0().child(renku_button(
                         &self.theme,
                         self.catalog.tr("Add"),
                         ButtonStyle::Default,
@@ -334,60 +612,99 @@ impl Render for SpotlightPrefsView {
                             }
                             cx.notify();
                         }),
-                    )),
+                    ))),
             )
-            .child(list)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(160.0))
+                    .w_full()
+                    .child(recessed_outer_frame(&self.theme, true, scroll_inner)),
+            )
             .child(renku_separator(&self.theme))
             .child(
                 div()
                     .w_full()
-                    .pt(px(2.0))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(renku_button(
-                                &self.theme,
-                                self.catalog.tr("Reset Defaults"),
-                                ButtonStyle::Standard,
-                                cx.listener(|this, _ev, _win, cx| {
-                                    this.settings.reset_defaults();
-                                    this.save();
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(renku_button(
-                                &self.theme,
-                                format!("{} ({})", self.catalog.tr("Plugins"), self.plugin_count),
-                                ButtonStyle::Standard,
-                                cx.listener(|_this, _ev, _win, _cx| {
-                                    let dir = DEFAULT_PLUGIN_DIRS[0];
-                                    let _ = std::fs::create_dir_all(dir);
-                                    let _ = Command::new("/bin/open").arg(dir).spawn();
-                                }),
-                            )),
-                    )
                     .child(renku_button(
                         &self.theme,
-                        self.catalog.tr("Install Alt+Space Shortcut"),
+                        self.catalog.tr("Reset Defaults"),
                         ButtonStyle::Standard,
                         cx.listener(|this, _ev, _win, cx| {
-                            let bin = shortcut::resolve_install_binary_path(None);
-                            match shortcut::install_global_shortcut(&bin) {
-                                Ok(msg) => this.status_feedback = Some(msg),
-                                Err(err) => this.status_feedback = Some(err),
-                            }
+                            this.settings.reset_defaults();
+                            this.save();
                             cx.notify();
                         }),
+                    ))
+                    .child(renku_button(
+                        &self.theme,
+                        format!("{} ({})", self.catalog.tr("Plugins"), self.plugin_count),
+                        ButtonStyle::Standard,
+                        cx.listener(|_this, _ev, _win, _cx| {
+                            let dir = DEFAULT_PLUGIN_DIRS[0];
+                            let _ = std::fs::create_dir_all(dir);
+                            let _ = Command::new("/bin/open").arg(dir).spawn();
+                        }),
                     )),
-            );
+            )
+    }
+}
+
+impl Focusable for SpotlightPrefsView {
+    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for SpotlightPrefsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus_handle.is_focused(window) {
+            window.focus(&self.focus_handle, cx);
+        }
+
+        let m = self.theme.metrics();
+        let vp_h = f32::from(window.viewport_size().height).max(400.0);
+        let feedback_h = if self.status_feedback.is_some() {
+            34.0
+        } else {
+            0.0
+        };
+        let list_h = (vp_h - 246.0 - feedback_h).max(140.0);
+        let tab_content = if self.tabs.selected == 0 {
+            self.render_general_tab(cx)
+        } else {
+            self.render_privacy_tab(list_h, cx)
+        };
+
+        let entity = cx.entity().clone();
+        let tab_view = renku_tab_view(
+            &self.theme,
+            &self.tabs,
+            move |idx, _ev, _win, app| {
+                entity.update(app, |this, cx| {
+                    this.tabs.select(idx);
+                    cx.notify();
+                });
+            },
+            tab_content,
+        );
+
+        let mut root = div()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .size_full()
+            .bg(rgb(self.theme.panel_bg))
+            .p(px(m.window_spacing))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(tab_view);
 
         if let Some(feedback) = &self.status_feedback {
             let banner_bg = if self.theme.is_dark() {
@@ -422,6 +739,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut headless_frames: Option<u32> = None;
     let mut locale_override: Option<String> = None;
+    let mut initial_tab: usize = 0;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -431,6 +749,10 @@ fn main() {
             }
             "--locale" if i + 1 < args.len() => {
                 locale_override = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--tab" if i + 1 < args.len() => {
+                initial_tab = args[i + 1].parse::<usize>().unwrap_or(0);
                 i += 2;
             }
             _ => i += 1,
@@ -455,7 +777,7 @@ fn main() {
     let theme = HaikuTheme::from_system();
 
     Application::with_platform(platform).run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(740.0), px(506.0)), cx);
+        let bounds = Bounds::centered(None, size(px(740.0), px(530.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -465,7 +787,9 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| SpotlightPrefsView::new(catalog, theme, window, cx)),
+            move |window, cx| {
+                cx.new(|cx| SpotlightPrefsView::new(catalog, theme, initial_tab, window, cx))
+            },
         )
         .detach();
     });

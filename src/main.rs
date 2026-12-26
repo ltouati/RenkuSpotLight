@@ -24,6 +24,7 @@ fn print_help() {
     println!("  --query <text>           Pre-fill the search query on startup");
     println!("  --locale <locale>        Override locale (e.g. fr_FR.UTF-8, de_DE.UTF-8)");
     println!("  --no-toggle              Skip single-instance toggle (allow multiple instances)");
+    println!("  --keep-open              Keep window open when it loses focus (ignore dismiss-on-blur)");
     println!("  --headless-frames <N>    Render N frames headlessly for GPU verification");
     println!("  -h, --help               Show this help message");
 }
@@ -34,6 +35,7 @@ fn main() {
     let mut initial_query = String::new();
     let mut locale_override: Option<String> = None;
     let mut no_toggle = false;
+    let mut keep_open = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -55,6 +57,10 @@ fn main() {
             }
             "--no-toggle" => {
                 no_toggle = true;
+                i += 1;
+            }
+            "--keep-open" => {
+                keep_open = true;
                 i += 1;
             }
             "--headless-frames" if i + 1 < args.len() => {
@@ -109,8 +115,9 @@ fn main() {
         Some(loc) => renku_quicklook::i18n::Catalog::for_locale(loc),
         None => renku_quicklook::i18n::Catalog::from_environment(),
     };
-    let async_preview = headless_frames.is_none();
+    let async_mode = headless_frames.is_none();
     let settings = SpotlightSettings::load_default();
+    let dismiss_on_blur = settings.dismiss_on_blur && !keep_open && async_mode;
     let theme = HaikuTheme::from_system();
     let engine = SearchEngine::default_renku();
 
@@ -131,7 +138,8 @@ fn main() {
                         settings,
                         theme,
                         initial_query,
-                        async_preview,
+                        async_mode,
+                        dismiss_on_blur,
                         window,
                         cx,
                     )

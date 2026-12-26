@@ -26,13 +26,13 @@ Copy	Spotlight		Copier
 Run	Spotlight		Executer
 Clear	Spotlight		Effacer
 Copied	Spotlight		Copié
-Excluded Directories	Spotlight		Repertoires exclus
-Directories skipped during live search.	Spotlight		Repertoires ignores lors de la recherche.
-Type a directory path to exclude (e.g. /boot/home/tmp)...	Spotlight		Saisissez un chemin a exclure (ex. /boot/home/tmp)...
+Excluded Directories	Spotlight		Répertoires exclus
+Directories skipped during live search.	Spotlight		Répertoires ignorés lors de la recherche.
+Type a directory path to exclude (e.g. /boot/home/tmp)...	Spotlight		Saisissez un chemin à exclure (ex. /boot/home/tmp)...
 Add	Spotlight		Ajouter
 Remove	Spotlight		Supprimer
 Done	Spotlight		Terminer
-Reset Defaults	Spotlight		Reinitialiser
+Reset Defaults	Spotlight		Réinitialiser
 Install Alt+Space Shortcut	Spotlight		Installer le raccourci Alt+Espace
 PLUGINS	Spotlight		EXTENSIONS
 Plugin	Spotlight		Extension
@@ -72,3 +72,33 @@ Process	Spotlight		Processus
 Recent	Spotlight		Recent
 Bookmark	Spotlight		Favori
 Quick Look	Spotlight	Open file in full RenkuQuickLook window	Aperçu rapide
+RECENT	Spotlight		RÉCENTS
+METADATA	Spotlight		CONTACTS, COURRIEL ET MÉDIAS
+result	Spotlight		résultat
+Running	Spotlight		Actif
+Switch	Spotlight		Basculer
+Contact	Spotlight		Contact
+Mail	Spotlight		Courriel
+Media	Spotlight		Média
+Confirm	Spotlight		Confirmer
+Cancel	Spotlight		Annuler
+Press Enter again to confirm	Spotlight		Appuyez à nouveau sur Entrée pour confirmer
+Esc to cancel	Spotlight		Échap pour annuler
+General	Spotlight		Général
+Privacy & Plugins	Spotlight		Confidentialité et extensions
+Search Categories	Spotlight		Catégories de recherche
+Applications & Settings	Spotlight		Applications et paramètres
+Files & Folders	Spotlight		Fichiers et dossiers
+Contacts, Mail & Media	Spotlight		Contacts, courriel et médias
+Calculator & Developer Tools	Spotlight		Calculatrice et outils développeur
+Capability Plugins	Spotlight		Extensions
+Folder path (e.g. /boot/home/tmp)	Spotlight		Chemin du dossier (ex. /boot/home/tmp)
+System Actions & Shortcuts	Spotlight		Actions système et raccourcis
+Behavior	Spotlight		Comportement
+Dismiss when clicking outside	Spotlight		Fermer en cliquant à l'extérieur
+Clear Recent History	Spotlight		Effacer l'historique récent
+Recent history cleared.	Spotlight		Historique récent effacé.
+Browse...	Spotlight		Parcourir…
+Select Folder to Exclude	Spotlight		Choisir un dossier à exclure
+Settings saved.	Spotlight		Paramètres enregistrés.
+Plugins	Spotlight		Extensions
