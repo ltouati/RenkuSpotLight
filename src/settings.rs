@@ -3,7 +3,68 @@
 
 //! Persistent Spotlight settings (excluded search directories with sensible RenkuOS defaults).
 
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Maximum size for Spotlight settings and frecency config files (256 KiB).
+pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 256 * 1024;
+
+static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Reads a UTF-8 configuration file with an upper byte bound so corrupt or
+/// maliciously oversized files cannot exhaust memory.
+pub(crate) fn read_bounded_file(path: &Path, max_bytes: u64) -> std::io::Result<String> {
+    let file = File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "configuration file exceeds maximum allowed size",
+        ));
+    }
+    String::from_utf8(buf)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Atomically writes `content` to `path` via a `0o600` sibling temp file and
+/// `rename`, preventing partial or torn writes across concurrent processes.
+pub(crate) fn atomic_write_file(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "spotlight".to_string());
+    let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+    let tmp_path = path.with_file_name(tmp_name);
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        f.write_all(content.as_bytes())?;
+        f.flush()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
 
 pub const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
     "/boot/home/config/settings",
@@ -57,7 +118,7 @@ impl SpotlightSettings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let Ok(content) = std::fs::read_to_string(path) else {
+        let Ok(content) = read_bounded_file(path, MAX_CONFIG_FILE_BYTES) else {
             return Self::default();
         };
         let mut excluded_dirs = Vec::new();
@@ -99,9 +160,6 @@ impl SpotlightSettings {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let mut out = String::from("# RenkuSpotLight configuration\n");
         out.push_str(&format!("dismiss_on_blur={}\n", self.dismiss_on_blur));
         out.push_str(&format!(
@@ -118,7 +176,7 @@ impl SpotlightSettings {
             out.push_str(dir);
             out.push('\n');
         }
-        std::fs::write(path, out)
+        atomic_write_file(path, &out)
     }
 
     pub fn is_excluded(&self, path: &Path) -> bool {
@@ -212,6 +270,29 @@ mod tests {
         assert!(legacy.enable_applications);
         assert!(legacy.enable_metadata);
         assert_eq!(legacy.excluded_dirs, vec!["/boot/home/tmp".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_save_leaves_no_temp_files_and_caps_oversized_config() {
+        let dir = std::env::temp_dir().join("renku_spotlight_settings_atomic_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = dir.join("settings.conf");
+
+        let s = SpotlightSettings::default();
+        s.save_to(&cfg).expect("atomic save");
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["settings.conf".to_string()]);
+
+        // Oversized (> 256 KiB) config file must be safely bounded and fall back cleanly.
+        let huge = format!("exclude=/boot/home/ok\n{}", "# padding\n".repeat(40_000));
+        std::fs::write(&cfg, huge).unwrap();
+        assert!(read_bounded_file(&cfg, MAX_CONFIG_FILE_BYTES).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

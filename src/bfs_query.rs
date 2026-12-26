@@ -7,12 +7,20 @@ use crate::query_filter::{FileKindFilter, MetadataKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Hard cap on sanitized query characters to keep BFS predicates compact even
+/// if the user pastes a multi-kilobyte clipboard buffer.
+pub const MAX_BFS_QUERY_CHARS: usize = 64;
+
 /// Converts an ASCII query fragment into a BFS case-insensitive glob pattern
 /// (e.g. `readme` -> `[rR][eE][aA][dD][mM][eE]`) while keeping non-ASCII letters
-/// and safe punctuation intact.
+/// and safe punctuation intact, bounded to `MAX_BFS_QUERY_CHARS`.
 pub fn sanitize_bfs_glob_ci(term: &str) -> String {
-    let mut out = String::with_capacity(term.len() * 4);
+    let mut out = String::with_capacity(term.len().min(MAX_BFS_QUERY_CHARS) * 4);
+    let mut emitted = 0usize;
     for ch in term.trim().chars() {
+        if emitted >= MAX_BFS_QUERY_CHARS {
+            break;
+        }
         if ch.is_ascii_alphabetic() {
             let lo = ch.to_ascii_lowercase();
             let hi = ch.to_ascii_uppercase();
@@ -20,8 +28,10 @@ pub fn sanitize_bfs_glob_ci(term: &str) -> String {
             out.push(lo);
             out.push(hi);
             out.push(']');
+            emitted += 1;
         } else if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | ' ' | '@') {
             out.push(ch);
+            emitted += 1;
         }
     }
     out
@@ -279,5 +289,12 @@ mod tests {
 
         let contact_wild = build_bfs_metadata_predicates("", Some(FileKindFilter::Contact));
         assert_eq!(contact_wild, vec![(MetadataKind::Contact, "META:name == \"*\"".to_string())]);
+    }
+
+    #[test]
+    fn sanitize_bfs_glob_ci_caps_long_input_at_64_chars() {
+        let huge = "a".repeat(500);
+        let out = sanitize_bfs_glob_ci(&huge);
+        assert_eq!(out.len(), 64 * 4, "expected 64 capped ASCII chars -> 256 bytes");
     }
 }

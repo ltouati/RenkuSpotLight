@@ -329,7 +329,7 @@ const BUILTIN_ACTIONS: &[BuiltinAction] = &[
     // System, Connectivity & Maintenance
     BuiltinAction {
         title: "Toggle Light / Dark Mode",
-        subtitle: "Appearance · Switch semantic theme",
+        subtitle: "Appearance · Switch between Light and Dark Mode",
         keywords: "dark light theme appearance color",
         command: "toggle-theme",
     },
@@ -895,16 +895,12 @@ impl SearchEngine {
 
         // Empty query: surface Recent Launches first, then starter Apps & Actions.
         if trimmed.is_empty() {
-            let recents = frecency.recent_results(6, now_secs, settings);
-            for mut item in recents {
-                if let Some(ref p) = item.path
-                    && running_app_paths.contains(p)
-                    && !item.badges.iter().any(|b| b == "Running")
-                {
-                    item.badges.push("Running".to_string());
-                }
-                out.push(item);
-            }
+            out.extend(frecency.recent_results_with_running(
+                6,
+                now_secs,
+                settings,
+                running_app_paths,
+            ));
         }
 
         // Structured file/metadata filters (`kind:`, `ext:`, `in:`) intentionally

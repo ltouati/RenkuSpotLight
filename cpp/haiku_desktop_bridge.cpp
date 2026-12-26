@@ -14,6 +14,7 @@
 #include <OS.h>
 #include <Path.h>
 #include <Roster.h>
+#include <SupportDefs.h>
 
 #include <cstdint>
 #include <cstring>
@@ -126,7 +127,7 @@ renku_tracker_reveal_and_select(const char* target_path)
 	BMessage openMsg(B_REFS_RECEIVED);
 	openMsg.AddRef("refs", hasParent ? &parentRef : &targetRef);
 	BMessage reply;
-	status_t st = tracker.SendMessage(&openMsg, &reply, 1500000, 1500000);
+	status_t st = tracker.SendMessage(&openMsg, &reply, 350000, 350000);
 	if (st != B_OK) {
 		// Fallback asynchronous post if synchronous reply timed out
 		if (tracker.SendMessage(&openMsg) != B_OK)

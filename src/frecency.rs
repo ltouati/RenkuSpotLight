@@ -8,8 +8,10 @@
 //! search results and populate the empty-query Recent Launches section.
 
 use crate::providers::{ResultAction, ResultCategory, SearchResult};
-use crate::settings::SpotlightSettings;
-use std::collections::HashMap;
+use crate::settings::{
+    MAX_CONFIG_FILE_BYTES, SpotlightSettings, atomic_write_file, read_bounded_file,
+};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -46,7 +48,7 @@ impl FrecencyStore {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let Ok(content) = std::fs::read_to_string(path) else {
+        let Ok(content) = read_bounded_file(path, MAX_CONFIG_FILE_BYTES) else {
             return Self::default();
         };
         let mut entries = HashMap::new();
@@ -56,7 +58,7 @@ impl FrecencyStore {
                 continue;
             }
             let parts: Vec<&str> = trimmed.split('\t').collect();
-            if parts.len() < 8 {
+            if parts.len() < 9 {
                 continue;
             }
             let Ok(count) = parts[5].parse::<u32>() else {
@@ -78,7 +80,7 @@ impl FrecencyStore {
                 subtitle: unescape_field(parts[2]),
                 origin_kind: parts[3].to_string(),
                 action_kind: parts[4].to_string(),
-                action_value: unescape_field(parts.get(8).copied().unwrap_or(parts[0])),
+                action_value: unescape_field(parts[8]),
                 count,
                 last_used_secs,
                 queries,
@@ -93,9 +95,6 @@ impl FrecencyStore {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let mut items: Vec<&FrecencyEntry> = self.entries.values().collect();
         items.sort_by(|a, b| {
             b.last_used_secs
@@ -120,7 +119,7 @@ impl FrecencyStore {
                 escape_field(&e.action_value),
             ));
         }
-        std::fs::write(path, out)
+        atomic_write_file(path, &out)
     }
 
     pub fn clear(&mut self) {
@@ -246,6 +245,18 @@ impl FrecencyStore {
         now_secs: u64,
         settings: &SpotlightSettings,
     ) -> Vec<SearchResult> {
+        self.recent_results_with_running(limit, now_secs, settings, &HashSet::new())
+    }
+
+    /// Reconstructs recent launches while tagging currently running apps with
+    /// the `"Running"` badge so they display `Switch` cleanly.
+    pub fn recent_results_with_running(
+        &self,
+        limit: usize,
+        now_secs: u64,
+        settings: &SpotlightSettings,
+        running_app_paths: &HashSet<PathBuf>,
+    ) -> Vec<SearchResult> {
         if limit == 0 || self.entries.is_empty() {
             return Vec::new();
         }
@@ -268,7 +279,7 @@ impl FrecencyStore {
 
         let mut out = Vec::new();
         for (_rank_score, e) in ranked {
-            let Some(res) = reconstruct_recent_result(e, settings) else {
+            let Some(res) = reconstruct_recent_result(e, settings, running_app_paths) else {
                 continue;
             };
             out.push(res);
@@ -304,6 +315,7 @@ fn recency_decay(age_secs: u64) -> f32 {
 fn reconstruct_recent_result(
     e: &FrecencyEntry,
     settings: &SpotlightSettings,
+    running_app_paths: &HashSet<PathBuf>,
 ) -> Option<SearchResult> {
     match e.action_kind.as_str() {
         "open_path" => {
@@ -311,13 +323,17 @@ fn reconstruct_recent_result(
             if !path.exists() || settings.is_excluded(&path) {
                 return None;
             }
-            if e.origin_kind == "app" && !settings.enable_applications {
+            let is_app = matches!(e.origin_kind.as_str(), "app" | "apps")
+                || e.action_value.starts_with("/boot/system/apps/")
+                || e.action_value.starts_with("/boot/system/preferences/")
+                || e.action_value.starts_with("/boot/home/config/apps/");
+            if is_app && !settings.enable_applications {
                 return None;
             }
-            if e.origin_kind != "app" && !settings.enable_files {
+            if !is_app && !settings.enable_files {
                 return None;
             }
-            let badge = if e.origin_kind == "app" {
+            let badge = if is_app {
                 if e.action_value.contains("/preferences") {
                     "Settings"
                 } else {
@@ -326,6 +342,10 @@ fn reconstruct_recent_result(
             } else {
                 "Recent"
             };
+            let mut badges = vec![badge.to_string()];
+            if running_app_paths.contains(&path) {
+                badges.push("Running".to_string());
+            }
             Some(SearchResult {
                 title: e.title.clone(),
                 subtitle: e.subtitle.clone(),
@@ -335,11 +355,11 @@ fn reconstruct_recent_result(
                 preview_swatch: None,
                 detail_heading: e.title.clone(),
                 detail_lines: Vec::new(),
-                badges: vec![badge.to_string()],
+                badges,
                 action: ResultAction::OpenPath(path),
             })
         }
-        "sys_cmd" => {
+        "sys_cmd" | "system_command" => {
             if !settings.enable_actions {
                 return None;
             }
@@ -465,6 +485,41 @@ mod tests {
         // Deleting the file removes it from reconstructed recents cleanly.
         let _ = std::fs::remove_file(&fake_app);
         assert!(reloaded.recent_results(5, now, &settings).is_empty());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_malformed_eight_column_lines_and_marks_running_recent_apps() {
+        let base = std::env::temp_dir().join("renku_spotlight_frecency_strict_test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let fake_app = base.join("Terminal");
+        std::fs::write(&fake_app, "bin").unwrap();
+        let store_path = base.join("frecency.conf");
+
+        // Line 1 has only 8 tab-separated columns (missing action_value) -> MUST be rejected.
+        // Line 2 has all 9 columns -> MUST be accepted.
+        let content = format!(
+            "# v1\npath:/bad\tBad\t/bad\tfile\topen_path\t2\t1766700000\tbad\npath:{0}\tTerminal\t{0}\tapp\topen_path\t5\t1766700000\tterm\t{0}\n",
+            fake_app.display()
+        );
+        std::fs::write(&store_path, content).unwrap();
+
+        let loaded = FrecencyStore::load_from(&store_path);
+        assert_eq!(loaded.len(), 1, "8-column malformed row must be skipped");
+
+        let mut running = std::collections::HashSet::new();
+        running.insert(fake_app.clone());
+        let recents = loaded.recent_results_with_running(
+            5,
+            1_766_700_000,
+            &SpotlightSettings::default(),
+            &running,
+        );
+        assert_eq!(recents.len(), 1);
+        assert!(recents[0].badges.iter().any(|b| b == "Running"));
+        assert!(recents[0].badges.iter().any(|b| b == "Application"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

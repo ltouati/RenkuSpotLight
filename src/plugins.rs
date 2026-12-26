@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 /// Hard per-plugin timeout during live search so a slow or hung plugin never
 /// stalls typing or background search workers.
 pub const PLUGIN_SEARCH_TIMEOUT: Duration = Duration::from_millis(400);
+/// Hard timeout for plugin `--execute <action_id>` invocations so a hung action
+/// never leaves an orphaned process or stalls user feedback.
+pub const PLUGIN_EXECUTE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PLUGIN_STDOUT_BYTES: u64 = 64 * 1024;
 
 pub const DEFAULT_PLUGIN_DIRS: &[&str] = &[
@@ -151,16 +154,140 @@ pub fn parse_plugin_line(line: &str, plugin_path: &Path) -> Option<SearchResult>
     })
 }
 
-/// Invokes a capability plugin's custom `--execute <action_id>` handler.
+struct BoundedCommandOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    status: std::process::ExitStatus,
+}
+
+/// Runs a plugin subprocess in its own isolated process group with bounded
+/// stdout/stderr capture, cancellation support, and strict wall-clock timeout.
+/// Never signals an already-reaped PID.
+fn run_plugin_command_bounded(
+    plugin: &Path,
+    args: &[&str],
+    timeout: Duration,
+    cancel: &AtomicBool,
+    capture_stderr: bool,
+) -> Result<BoundedCommandOutput, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("plugin execution cancelled".to_string());
+    }
+    let mut cmd = Command::new(plugin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(if capture_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the plugin
+    // subprocess tree in its own process group so timeouts terminate any
+    // grandchild processes (e.g. shell subcommands) cleanly. Fail spawn if
+    // process-group isolation cannot be established.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to execute plugin: {e}"))?;
+    let child_pid = child.id() as libc::pid_t;
+
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "plugin stdout pipe unavailable".to_string())?;
+    let stdout_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe
+            .take(MAX_PLUGIN_STDOUT_BYTES)
+            .read_to_end(&mut buf);
+        buf
+    });
+
+    let stderr_reader = child.stderr.take().map(|stderr_pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe
+                .take(MAX_PLUGIN_STDOUT_BYTES)
+                .read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let kill_group = |child: &mut std::process::Child| {
+        if child_pid > 1 {
+            // SAFETY: `child` has not been reaped yet, so `child_pid` still
+            // refers exclusively to our isolated process group.
+            unsafe {
+                let _ = libc::kill(-child_pid, libc::SIGKILL);
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+
+    let start = Instant::now();
+    let status = loop {
+        if cancel.load(Ordering::Acquire) {
+            kill_group(&mut child);
+            return Err("plugin execution cancelled".to_string());
+        }
+        if start.elapsed() >= timeout {
+            kill_group(&mut child);
+            return Err("plugin timed out".to_string());
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(e) => {
+                kill_group(&mut child);
+                return Err(format!("plugin wait error: {e}"));
+            }
+        }
+    };
+
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok(BoundedCommandOutput {
+        stdout,
+        stderr,
+        status,
+    })
+}
+
+/// Invokes a capability plugin's custom `--execute <action_id>` handler with a
+/// bounded wall-clock timeout (`PLUGIN_EXECUTE_TIMEOUT`) and 64 KiB output cap.
 pub fn execute_plugin_action(plugin: &Path, action_id: &str) -> Result<String, String> {
+    execute_plugin_action_with_timeout(plugin, action_id, PLUGIN_EXECUTE_TIMEOUT)
+}
+
+/// Invokes a capability plugin's `--execute <action_id>` handler with a custom
+/// timeout and bounded stdout/stderr capture.
+pub fn execute_plugin_action_with_timeout(
+    plugin: &Path,
+    action_id: &str,
+    timeout: Duration,
+) -> Result<String, String> {
     if action_id.is_empty() || !is_executable_file(plugin) {
         return Err("invalid plugin action".to_string());
     }
-    let output = Command::new(plugin)
-        .arg("--execute")
-        .arg(action_id)
-        .output()
-        .map_err(|e| format!("failed to execute plugin: {e}"))?;
+    let cancel = AtomicBool::new(false);
+    let output = run_plugin_command_bounded(
+        plugin,
+        &["--execute", action_id],
+        timeout,
+        &cancel,
+        true,
+    )?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     } else {
@@ -181,68 +308,18 @@ pub fn run_plugin_query_bounded(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Option<String> {
-    if cancel.load(Ordering::Acquire) {
+    let output = run_plugin_command_bounded(
+        plugin,
+        &["--query", query],
+        timeout,
+        cancel,
+        false,
+    )
+    .ok()?;
+    if !output.status.success() {
         return None;
     }
-    let mut cmd = Command::new(plugin);
-    cmd.arg("--query")
-        .arg(query)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the plugin
-    // subprocess tree in its own process group so timeouts terminate any
-    // grandchild processes (e.g. shell subcommands) cleanly.
-    unsafe {
-        cmd.pre_exec(|| {
-            let _ = libc::setpgid(0, 0);
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().ok()?;
-    let child_pid = child.id() as libc::pid_t;
-
-    let stdout_pipe = child.stdout.take()?;
-    let reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe
-            .take(MAX_PLUGIN_STDOUT_BYTES)
-            .read_to_end(&mut buf);
-        buf
-    });
-
-    let kill_group = |child: &mut std::process::Child| {
-        if child_pid > 1 {
-            // SAFETY: signals only the isolated process group we created above.
-            unsafe {
-                let _ = libc::kill(-child_pid, libc::SIGKILL);
-            }
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    };
-
-    let start = Instant::now();
-    let succeeded = loop {
-        if cancel.load(Ordering::Acquire) || start.elapsed() >= timeout {
-            kill_group(&mut child);
-            break false;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => {
-                kill_group(&mut child);
-                break false;
-            }
-        }
-    };
-
-    if !succeeded {
-        return None;
-    }
-    let bytes = reader.join().unwrap_or_default();
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 impl PluginProvider {
@@ -386,6 +463,77 @@ mod tests {
             "slow plugin should be killed promptly, elapsed={:?}",
             start.elapsed()
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hanging_execute_action_times_out_cleanly_and_caps_output() {
+        let dir = std::env::temp_dir().join("renku_spotlight_plugin_exec_timeout_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let hang_script = dir.join("hang_exec.sh");
+        std::fs::write(&hang_script, "#!/bin/sh\nsleep 5\n").expect("write plugin");
+        let mut perms = std::fs::metadata(&hang_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&hang_script, perms).expect("chmod");
+
+        let start = Instant::now();
+        let res = execute_plugin_action_with_timeout(
+            &hang_script,
+            "hang",
+            Duration::from_millis(80),
+        );
+        assert!(res.is_err(), "hanging --execute must fail with timeout");
+        assert!(
+            start.elapsed() < Duration::from_millis(700),
+            "hanging --execute took too long: {:?}",
+            start.elapsed()
+        );
+
+        let exact_script = dir.join("exact_exec.sh");
+        std::fs::write(
+            &exact_script,
+            "#!/bin/sh\ndd if=/dev/zero bs=1024 count=64 2>/dev/null | tr '\\0' 'A'\n",
+        )
+        .expect("write exact plugin");
+        let mut perms2 = std::fs::metadata(&exact_script).unwrap().permissions();
+        perms2.set_mode(0o755);
+        std::fs::set_permissions(&exact_script, perms2).expect("chmod");
+
+        let out = execute_plugin_action_with_timeout(
+            &exact_script,
+            "exact",
+            Duration::from_secs(2),
+        )
+        .expect("exact 64 KiB stdout should succeed");
+        assert_eq!(out.len(), MAX_PLUGIN_STDOUT_BYTES as usize);
+
+        let flood_script = dir.join("flood_exec.sh");
+        std::fs::write(
+            &flood_script,
+            "#!/bin/sh\ndd if=/dev/zero bs=1024 count=256 2>/dev/null | tr '\\0' 'B'\n",
+        )
+        .expect("write flood plugin");
+        let mut perms3 = std::fs::metadata(&flood_script).unwrap().permissions();
+        perms3.set_mode(0o755);
+        std::fs::set_permissions(&flood_script, perms3).expect("chmod");
+
+        let flood_start = Instant::now();
+        let flood_res = execute_plugin_action_with_timeout(
+            &flood_script,
+            "flood",
+            Duration::from_secs(2),
+        );
+        assert!(flood_start.elapsed() < Duration::from_secs(1));
+        if let Ok(text) = flood_res {
+            assert!(
+                text.len() <= MAX_PLUGIN_STDOUT_BYTES as usize,
+                "stdout exceeded cap: {}",
+                text.len()
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

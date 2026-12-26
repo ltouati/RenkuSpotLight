@@ -30,6 +30,9 @@ renku_bfs_query_paths(const char* predicate, uint32_t max_hits,
 		|| cb == nullptr) {
 		return 0;
 	}
+	const uint32_t kMaxBfsHits = 4096;
+	if (max_hits > kMaxBfsHits)
+		max_hits = kMaxBfsHits;
 
 	BVolumeRoster roster;
 	BVolume volume;
