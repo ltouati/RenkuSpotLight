@@ -13,9 +13,9 @@ use gpui::{
 };
 use gpui_renku::RenkuPlatform;
 use renku_kit::{
-    B_DARKEN_2_TINT, ButtonStyle, ControlState, HaikuTheme, ScrollBarState, TabViewState,
-    TextAlignment, TextInputState, recessed_outer_frame, renku_button, renku_checkbox,
-    renku_group_frame, renku_separator, renku_string_view, renku_tab_view,
+    B_DARKEN_2_TINT, ButtonStyle, ControlLookMetrics, ControlState, HaikuTheme, ScrollBarState,
+    TabViewState, TextAlignment, TextInputState, recessed_outer_frame, renku_button,
+    renku_checkbox, renku_group_frame, renku_separator, renku_string_view, renku_tab_view,
     renku_text_control_with_state, renku_vertical_scrollbar, tint_color,
 };
 use renku_spotlight::desktop::pick_directory_dialog;
@@ -27,6 +27,41 @@ use renku_spotlight::shortcut;
 use std::process::Command;
 
 const PREFS_SIGNATURE: &str = "application/x-vnd.RenkuOS-SpotlightPrefs";
+const LIST_FRAME_BORDER_PX: f32 = 4.0;
+
+/// Computes the exact vertical chrome consumed around the Excluded Directories
+/// list in `Privacy & Plugins`, scaled from live `ControlLookMetrics`.
+fn privacy_chrome_height(m: &ControlLookMetrics, has_feedback: bool) -> f32 {
+    let outer_pad = 2.0 * m.window_spacing;
+    let tab_bar_h = (m.plain_font + 18.0).ceil();
+    let tab_inner_pad = 2.0 * m.window_spacing + 2.0;
+    let header_h = ((m.plain_font + m.sub_font) * 1.45 + 6.0).ceil();
+    let input_row_h = m.button_height + 2.0;
+    let sep_h = 2.0;
+    let bottom_row_h = m.button_height;
+    let gaps_h = 40.0; // 4 * 10px vertical gaps inside tab content
+    let feedback_h = if has_feedback {
+        (m.sub_font * 1.45 + 18.0 + 8.0).ceil()
+    } else {
+        0.0
+    };
+    outer_pad
+        + tab_bar_h
+        + tab_inner_pad
+        + header_h
+        + input_row_h
+        + sep_h
+        + bottom_row_h
+        + gaps_h
+        + feedback_h
+}
+
+/// Computes the exact outer height available for the recessed Excluded Directories
+/// list box so scrolling to `max_offset` can never expand the box or push bottom
+/// buttons outside the viewport.
+fn privacy_list_box_height(vp_h: f32, m: &ControlLookMetrics, has_feedback: bool) -> f32 {
+    (vp_h - privacy_chrome_height(m, has_feedback)).max(110.0)
+}
 
 struct SpotlightPrefsView {
     catalog: Catalog,
@@ -441,11 +476,12 @@ impl SpotlightPrefsView {
             .child(behavior_box)
     }
 
-    fn render_privacy_tab(&mut self, list_h: f32, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_privacy_tab(&mut self, list_box_h: f32, cx: &mut Context<Self>) -> gpui::Div {
         let m = self.theme.metrics();
         let border_col = tint_color(self.theme.panel_bg, B_DARKEN_2_TINT);
+        let inner_h = (list_box_h - LIST_FRAME_BORDER_PX).max(60.0);
         let row_h = m.plain_font + 20.0;
-        let visible_rows = (list_h / row_h).floor().max(1.0) as usize;
+        let visible_rows = (inner_h / row_h).floor().max(1.0) as usize;
         self.scrollbar
             .update_bounds(self.settings.excluded_dirs.len(), visible_rows);
 
@@ -457,6 +493,7 @@ impl SpotlightPrefsView {
 
         let mut list_items = div()
             .flex_1()
+            .min_w(px(0.0))
             .h_full()
             .bg(rgb(self.theme.doc_bg))
             .flex()
@@ -471,6 +508,7 @@ impl SpotlightPrefsView {
                 div()
                     .w_full()
                     .h(px(row_h))
+                    .flex_shrink_0()
                     .px(px(12.0))
                     .border_b_1()
                     .border_color(rgb(row_divider))
@@ -481,6 +519,8 @@ impl SpotlightPrefsView {
                     .gap(px(12.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .pb(px(2.0))
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -488,7 +528,7 @@ impl SpotlightPrefsView {
                             .text_color(rgb(self.theme.doc_text))
                             .child(dir),
                     )
-                    .child(renku_button(
+                    .child(div().flex_shrink_0().child(renku_button(
                         &self.theme,
                         self.catalog.tr("Remove"),
                         ButtonStyle::Compact,
@@ -497,12 +537,13 @@ impl SpotlightPrefsView {
                             this.save();
                             cx.notify();
                         }),
-                    )),
+                    ))),
             );
         }
 
         let mut scroll_inner = div()
             .size_full()
+            .overflow_hidden()
             .flex()
             .flex_row()
             .border_1()
@@ -512,7 +553,7 @@ impl SpotlightPrefsView {
 
         if self.scrollbar.is_scrollable() {
             let arrow_count = if self.theme.double_arrows { 4.0 } else { 2.0 };
-            let track_h = (list_h - arrow_count * m.scrollbar_breadth).max(m.min_knob_size);
+            let track_h = (inner_h - arrow_count * m.scrollbar_breadth).max(m.min_knob_size);
             let (_, _, travel) = self.scrollbar.thumb_geometry(
                 track_h,
                 self.theme.proportional_scrollbar,
@@ -525,7 +566,7 @@ impl SpotlightPrefsView {
             scroll_inner = scroll_inner.child(renku_vertical_scrollbar(
                 &self.theme,
                 &self.scrollbar,
-                list_h,
+                inner_h,
                 move |delta, _win, app| {
                     entity.update(app, |this, cx| {
                         this.scrollbar.scroll_by(delta);
@@ -616,9 +657,10 @@ impl SpotlightPrefsView {
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_h(px(160.0))
                     .w_full()
+                    .h(px(list_box_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
                     .child(recessed_outer_frame(&self.theme, true, scroll_inner)),
             )
             .child(renku_separator(&self.theme))
@@ -668,16 +710,11 @@ impl Render for SpotlightPrefsView {
 
         let m = self.theme.metrics();
         let vp_h = f32::from(window.viewport_size().height).max(400.0);
-        let feedback_h = if self.status_feedback.is_some() {
-            34.0
-        } else {
-            0.0
-        };
-        let list_h = (vp_h - 246.0 - feedback_h).max(140.0);
+        let list_box_h = privacy_list_box_height(vp_h, &m, self.status_feedback.is_some());
         let tab_content = if self.tabs.selected == 0 {
             self.render_general_tab(cx)
         } else {
-            self.render_privacy_tab(list_h, cx)
+            self.render_privacy_tab(list_box_h, cx)
         };
 
         let entity = cx.entity().clone();
@@ -793,4 +830,51 @@ fn main() {
         )
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn privacy_list_and_scrollbar_never_overflow_viewport_at_any_scroll_offset() {
+        for font_size in [12.0_f32, 14.0, 18.0] {
+            let mut theme = HaikuTheme::light();
+            theme.plain_font_size = font_size;
+            let m = theme.metrics();
+            for has_feedback in [false, true] {
+                let vp_h = 530.0_f32;
+                let box_h = privacy_list_box_height(vp_h, &m, has_feedback);
+                assert!(
+                    privacy_chrome_height(&m, has_feedback) + box_h <= vp_h + 0.5,
+                    "chrome + list box overflowed viewport at font={font_size}, feedback={has_feedback}"
+                );
+
+                let inner_h = (box_h - LIST_FRAME_BORDER_PX).max(60.0);
+                let row_h = m.plain_font + 20.0;
+                let visible_rows = (inner_h / row_h).floor().max(1.0) as usize;
+                assert!(
+                    (visible_rows as f32) * row_h <= inner_h + 0.01,
+                    "rendered rows overflow list box at font={font_size}"
+                );
+
+                let mut sb = ScrollBarState::with_bounds(12, visible_rows);
+                let arrow_count = if theme.double_arrows { 4.0 } else { 2.0 };
+                let track_h = (inner_h - arrow_count * m.scrollbar_breadth).max(m.min_knob_size);
+                for offset in 0..=sb.max_offset() {
+                    sb.offset = offset;
+                    let (thumb_top, thumb_h, _travel) = sb.thumb_geometry(
+                        track_h,
+                        theme.proportional_scrollbar,
+                        m.min_knob_size,
+                    );
+                    let scrollbar_total = arrow_count * m.scrollbar_breadth + thumb_top + thumb_h;
+                    assert!(
+                        scrollbar_total <= inner_h + 0.5,
+                        "scrollbar expanded past inner_h ({scrollbar_total} > {inner_h}) at font={font_size}, offset={offset}"
+                    );
+                }
+            }
+        }
+    }
 }
