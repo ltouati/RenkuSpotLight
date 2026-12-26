@@ -72,12 +72,49 @@
 
 ---
 
-## Extending & Building
+## Developer
+
+Built in Rust with **GPUI (`gpui.rs`)** via [`ltouati/renku-gpui`](https://github.com/ltouati/renku-gpui) (`renku-kit` + Blade/Vulkan) and native C++ shims for BFS queries and Haiku desktop integration.
+
+### Architecture & Key Paths
+
+| Path | Responsibility |
+| :--- | :--- |
+| `src/providers.rs`, `src/bfs_query.rs`, `src/query_filter.rs` | Pluggable `SearchProvider` engine, structured filters, indexed BFS & metadata queries |
+| `src/search_worker.rs`, `src/frecency.rs`, `src/settings.rs` | Cancellable background search worker and atomic `0600` settings/frecency persistence |
+| `src/ui.rs`, `src/inline_preview.rs`, `src/commands.rs`, `src/text_edit.rs` | Borderless GPUI launcher view, embedded Quick Look LRU bridge, system actions, shared text editor |
+| `src/bin/renku-spotlight-prefs.rs` | Standalone tabbed Preferences app (`/boot/system/preferences/Spotlight`) |
+| `cpp/bfs_query_shim.cpp`, `cpp/haiku_desktop_bridge.cpp` | Stack-RAII `BQuery` + `BRoster` app switcher + Tracker reveal/select bridges |
+| `sdk/renku-spotlight-sdk/` & `sdk/examples/` | Zero-dependency Rust Plugin SDK and bundled shell add-ons |
+| `data/catalogs/*.catkeys` | Localization catalogs (`en`, `fr`, `de`, `es`, `ja`) |
+
+### Build, Test & Package
+
+```bash
+# 1. Host unit tests, SDK tests & Clippy
+cargo test --target x86_64-unknown-linux-gnu
+(cd sdk/renku-spotlight-sdk && cargo test --target x86_64-unknown-linux-gnu)
+cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
+cargo clippy --target x86_64-unknown-linux-gnu --no-default-features --bin renku-spotlight-prefs -- -D warnings
+
+# 2. Cross-compile both binaries for RenkuOS (x86_64-unknown-haiku)
+#    Requires RenkuOS x86_64 sysroot + nightly-2026-11-03 (rust-src)
+cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --bin renku-spotlight
+cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --no-default-features --bin renku-spotlight-prefs
+
+# 3. Package into dist/renku_spotlight-0.1.0-1-x86_64.hpkg
+./scripts/build-hpkg.sh
+```
+
+Runtime files on RenkuOS:
+- Settings: `/boot/home/config/settings/RenkuSpotLight/settings.conf`
+- Launch history: `/boot/home/config/settings/RenkuSpotLight/frecency.conf`
+- Single-instance PID lock (`0600`): `/boot/home/config/cache/RenkuSpotLight/spotlight.pid`
 
 <details>
 <summary><strong>Capability Plugin SDK (Rust & Shell Add-Ons)</strong></summary>
 
-Spotlight loads executable plugins automatically from:
+Spotlight discovers executable plugins automatically from:
 - `/boot/home/config/non-packaged/add-ons/RenkuSpotLight/`
 - `/boot/home/config/add-ons/RenkuSpotLight/`
 - `/boot/system/add-ons/RenkuSpotLight/`
@@ -114,7 +151,7 @@ fn main() {
 }
 ```
 
-**Script plugins (Shell, Python, etc.):** Any executable accepting `--query <text>` (printing newline-delimited JSON with `title`, `subtitle`, and `open_path`, `copy_value`, or `execute_action`) and optional `--execute <action_id>` works directly. See [`sdk/examples/clock_uptime_plugin.sh`](sdk/examples/clock_uptime_plugin.sh).
+**Script plugins (Shell, Python, etc.):** Any executable accepting `--query <text>` (printing newline-delimited JSON with `title`, `subtitle`, and `open_path`, `copy_value`, or `execute_action`) and optional `--execute <action_id>` works directly. Each query is process-group isolated (`setpgid`) with a 400 ms search timeout, 3 s async execute timeout, and 64 KiB output cap. See [`sdk/examples/clock_uptime_plugin.sh`](sdk/examples/clock_uptime_plugin.sh).
 
 </details>
 
@@ -133,29 +170,6 @@ Usage: renku-spotlight [options]
 ```
 
 To bind a custom key instead of `Alt+Space`, open **Deskbar → Preferences → Shortcuts**, add your shortcut, and set the action to `/boot/system/apps/RenkuSpotLight`.
-
-</details>
-
-<details>
-<summary><strong>Building From Source & Packaging (.hpkg)</strong></summary>
-
-Built in Rust with **GPUI (`gpui.rs`)** via [`ltouati/renku-gpui`](https://github.com/ltouati/renku-gpui) and Blade/Vulkan.
-
-```bash
-# 1. Host unit tests & Clippy
-cargo test --target x86_64-unknown-linux-gnu
-cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
-
-# 2. Cross-compile both binaries for RenkuOS (x86_64-unknown-haiku)
-#    Requires RenkuOS x86_64 sysroot + nightly-2026-11-03 (rust-src)
-cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --bin renku-spotlight
-cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --no-default-features --bin renku-spotlight-prefs
-
-# 3. Package into dist/renku_spotlight-0.1.0-1-x86_64.hpkg
-./scripts/build-hpkg.sh
-```
-
-Settings persist to `/boot/home/config/settings/RenkuSpotLight/settings.conf`, recent history to `frecency.conf`, and the single-instance PID lock (`0600`) to `/boot/home/config/cache/RenkuSpotLight/spotlight.pid`.
 
 </details>
 
