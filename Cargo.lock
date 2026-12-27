@@ -2903,7 +2903,7 @@ dependencies = [
 [[package]]
 name = "renku-quicklook"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/RenkuQuickLook?branch=main#b8e6a67ba7a55959d892c0713a1d68db2dba87b6"
+source = "git+https://github.com/ltouati/RenkuQuickLook?branch=main#10bb85d047723d6e3c44a799ed2c8baf82e2f8cb"
 dependencies = [
  "async-channel",
  "cc",
