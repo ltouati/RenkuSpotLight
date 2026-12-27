@@ -67,6 +67,30 @@ struct SlowSearchPayload {
     results: Vec<SearchResult>,
 }
 
+enum InlinePreviewRunner {
+    Sync(Box<QuickLookEngine>),
+    Async(AsyncLoader<InlinePreviewRequest, InlinePreviewPayload>),
+}
+
+impl InlinePreviewRunner {
+    fn is_async(&self) -> bool {
+        matches!(self, Self::Async(_))
+    }
+
+    fn active_generation(&self) -> u64 {
+        match self {
+            Self::Async(loader) => loader.active_generation(),
+            Self::Sync(_) => 0,
+        }
+    }
+
+    fn cancel_current(&mut self) {
+        if let Self::Async(loader) = self {
+            loader.cancel_current();
+        }
+    }
+}
+
 pub struct SpotlightView {
     engine: Arc<SearchEngine>,
     search_worker: AsyncSearchWorker<SlowSearchRequest>,
@@ -93,9 +117,7 @@ pub struct SpotlightView {
     focus_handle: FocusHandle,
     status_feedback: Option<String>,
     // Embedded Quick Look state
-    ql_engine: Arc<QuickLookEngine>,
-    ql_loader: AsyncLoader<InlinePreviewRequest, InlinePreviewPayload>,
-    async_preview: bool,
+    ql_runner: InlinePreviewRunner,
     ql_target_path: Option<PathBuf>,
     ql_pdf_page: usize,
     ql_show_source: bool,
@@ -142,7 +164,7 @@ impl SpotlightView {
                 && this.opened_at.elapsed() >= Duration::from_millis(350)
             {
                 this.search_worker.cancel_current();
-                this.ql_loader.cancel_current();
+                this.ql_runner.cancel_current();
                 cx.quit();
             }
         })
@@ -179,31 +201,35 @@ impl SpotlightView {
         })
         .detach();
 
-        let ql_engine = Arc::new(QuickLookEngine::default_renku());
-        let worker_engine = Arc::clone(&ql_engine);
-        let (ql_loader, ql_rx) =
-            AsyncLoader::new(move |req: InlinePreviewRequest, cancel: &AtomicBool| {
-                execute_inline_preview(&worker_engine, req, cancel)
-            });
+        let mut ql_engine = QuickLookEngine::default_renku();
+        let ql_runner = if async_mode {
+            let (ql_loader, ql_rx) =
+                AsyncLoader::new(move |req: InlinePreviewRequest, cancel: &AtomicBool| {
+                    execute_inline_preview(&mut ql_engine, req, cancel)
+                });
 
-        cx.spawn(async move |this, cx| {
-            while let Ok(output) = ql_rx.recv().await {
-                let alive = this
-                    .update(cx, |view, cx| {
-                        if !output.is_prefetch
-                            && view.ql_loader.active_generation() == output.generation
-                        {
-                            view.apply_inline_payload(output.payload);
-                            cx.notify();
-                        }
-                    })
-                    .is_ok();
-                if !alive {
-                    break;
+            cx.spawn(async move |this, cx| {
+                while let Ok(output) = ql_rx.recv().await {
+                    let alive = this
+                        .update(cx, |view, cx| {
+                            if !output.is_prefetch
+                                && view.ql_runner.active_generation() == output.generation
+                            {
+                                view.apply_inline_payload(output.payload);
+                                cx.notify();
+                            }
+                        })
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+            InlinePreviewRunner::Async(ql_loader)
+        } else {
+            InlinePreviewRunner::Sync(Box::new(ql_engine))
+        };
 
         let frecency = FrecencyStore::load_default();
         let running_apps = list_running_app_paths();
@@ -236,9 +262,7 @@ impl SpotlightView {
             preview_track_travel: 200.0,
             focus_handle,
             status_feedback: None,
-            ql_engine,
-            ql_loader,
-            async_preview: async_mode,
+            ql_runner,
             ql_target_path: None,
             ql_pdf_page: 0,
             ql_show_source: false,
@@ -275,7 +299,7 @@ impl SpotlightView {
 
     fn clear_quicklook_preview(&mut self) {
         self.ql_debounce_seq = self.ql_debounce_seq.wrapping_add(1);
-        self.ql_loader.cancel_current();
+        self.ql_runner.cancel_current();
         self.ql_target_path = None;
         self.ql_pdf_page = 0;
         self.ql_show_source = false;
@@ -327,20 +351,20 @@ impl SpotlightView {
         if let Some(key) = PrefetchKey::from_path(&path, 0, dark_mode, INLINE_PDF_RENDER_DIM)
             && let Some(cached) = self.ql_prefetch.get(&key)
         {
-            self.ql_loader.cancel_current();
+            self.ql_runner.cancel_current();
             self.apply_cached_inline_preview(cached);
             return;
         }
 
         let delay = preview_debounce_for_trigger(from_typing);
-        if !self.async_preview || delay.is_zero() {
+        if !self.ql_runner.is_async() || delay.is_zero() {
             self.dispatch_quicklook_load(path, 0, cx);
             return;
         }
 
         // Cancel any in-flight decode immediately while the user is typing and
         // wait `TYPING_DEBOUNCE_DELAY` (90 ms) before decoding the settled hit.
-        self.ql_loader.cancel_current();
+        self.ql_runner.cancel_current();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |view, cx| {
@@ -363,7 +387,7 @@ impl SpotlightView {
         if let Some(key) = PrefetchKey::from_path(&path, page, dark_mode, INLINE_PDF_RENDER_DIM)
             && let Some(cached) = self.ql_prefetch.get(&key)
         {
-            self.ql_loader.cancel_current();
+            self.ql_runner.cancel_current();
             self.apply_cached_inline_preview(cached);
             return;
         }
@@ -377,14 +401,15 @@ impl SpotlightView {
             },
         };
 
-        if !self.async_preview {
-            let cancel = AtomicBool::new(false);
-            let payload = execute_inline_preview(&self.ql_engine, req, &cancel);
-            self.apply_inline_payload(payload);
-            return;
-        }
-
-        let req_gen = self.ql_loader.submit(req);
+        let req_gen = match &mut self.ql_runner {
+            InlinePreviewRunner::Sync(engine) => {
+                let cancel = AtomicBool::new(false);
+                let payload = execute_inline_preview(engine, req, &cancel);
+                self.apply_inline_payload(payload);
+                return;
+            }
+            InlinePreviewRunner::Async(loader) => loader.submit(req),
+        };
         let size_label = std::fs::metadata(&path)
             .ok()
             .filter(|m| !m.is_dir())
@@ -581,7 +606,7 @@ impl SpotlightView {
         };
         let args = quicklook_popout_args(path, page);
         self.search_worker.cancel_current();
-        self.ql_loader.cancel_current();
+        self.ql_runner.cancel_current();
         let bin = if Path::new(QUICKLOOK_BINARY_PATH).exists() {
             QUICKLOOK_BINARY_PATH
         } else {
@@ -703,7 +728,7 @@ impl SpotlightView {
         match item.action.clone() {
             ResultAction::OpenPath(path) => {
                 self.search_worker.cancel_current();
-                self.ql_loader.cancel_current();
+                self.ql_runner.cancel_current();
                 if reveal_in_tracker {
                     let _ = reveal_and_select_in_tracker(&path);
                 } else {
@@ -970,7 +995,7 @@ impl SpotlightView {
             }
             EscapeOutcome::CloseWindow => {
                 self.search_worker.cancel_current();
-                self.ql_loader.cancel_current();
+                self.ql_runner.cancel_current();
                 cx.quit();
             }
         }

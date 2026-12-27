@@ -123,7 +123,7 @@ impl InlineLoadingState {
 /// Intentionally NEVER opens a `MediaSession` so browsing search results never
 /// auto-plays audio or touches audio hardware.
 pub fn execute_inline_preview(
-    engine: &QuickLookEngine,
+    engine: &mut QuickLookEngine,
     req: InlinePreviewRequest,
     cancel: &AtomicBool,
 ) -> InlinePreviewPayload {
