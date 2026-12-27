@@ -16,11 +16,17 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, RenderImage,
     ScrollDelta, ScrollEvent, Styled, Window, div, img, px, rgb,
 };
+use renku_kit::animation::{Edge, Motion, RenkuAnimateExt, Transition, ms};
 use renku_kit::{
     B_DARKEN_1_TINT, B_DARKEN_2_TINT, B_DARKEN_3_TINT, B_LIGHTEN_MAX_TINT, ButtonStyle,
     ControlState, HaikuTheme, IconCache, ScrollBarState, TextInputState, recessed_outer_frame,
     renku_badge, renku_button, renku_group_frame, renku_keycap, renku_separator,
     renku_separator_vertical, renku_text_control_with_state, renku_vertical_scrollbar, tint_color,
+};
+use renku_spotlight::anim::{
+    PreviewSwitchTracker, SPOTLIGHT_APPEAR_MS, SPOTLIGHT_APPEAR_OFFSET_Y,
+    SPOTLIGHT_FEEDBACK_APPEAR_MS, SPOTLIGHT_ROW_FADE_MS, result_selection_key, row_anim_key,
+    spotlight_preview_switch_timeline,
 };
 use renku_quicklook::animated::frame_index_for_elapsed;
 use renku_quicklook::bridge::DecodedImage;
@@ -95,6 +101,9 @@ pub struct SpotlightView {
     engine: Arc<SearchEngine>,
     search_worker: AsyncSearchWorker<SlowSearchRequest>,
     async_search: bool,
+    animate_ui: bool,
+    preview_tracker: PreviewSwitchTracker,
+    results_epoch: u64,
     catalog: Catalog,
     ql_catalog: renku_quicklook::i18n::Catalog,
     settings: SpotlightSettings,
@@ -241,6 +250,9 @@ impl SpotlightView {
             engine,
             search_worker,
             async_search: async_mode,
+            animate_ui: async_mode,
+            preview_tracker: PreviewSwitchTracker::new(),
+            results_epoch: 0,
             catalog,
             ql_catalog,
             settings,
@@ -297,6 +309,14 @@ impl SpotlightView {
         }
     }
 
+    fn sync_preview_tracker(&mut self) {
+        let key = self
+            .results
+            .get(self.selected_index)
+            .map(result_selection_key);
+        self.preview_tracker.sync(key.as_deref());
+    }
+
     fn clear_quicklook_preview(&mut self) {
         self.ql_debounce_seq = self.ql_debounce_seq.wrapping_add(1);
         self.ql_runner.cancel_current();
@@ -320,6 +340,7 @@ impl SpotlightView {
     }
 
     fn sync_quicklook_selection(&mut self, from_typing: bool, cx: &mut Context<Self>) {
+        self.sync_preview_tracker();
         let preview_path = self.results.get(self.selected_index).and_then(|item| {
             if is_quicklook_previewable(item)
                 && let ResultAction::OpenPath(ref p) = item.action
@@ -635,7 +656,15 @@ impl SpotlightView {
             self.input.text(),
             now,
         );
+        let list_changed = merged.len() != self.results.len()
+            || merged
+                .iter()
+                .zip(self.results.iter())
+                .any(|(a, b)| a.action != b.action);
         self.results = merged;
+        if list_changed {
+            self.results_epoch = self.results_epoch.wrapping_add(1);
+        }
         self.armed_confirmation = None;
         if let Some(prev_act) = prev_selected_action
             && let Some(pos) = self.results.iter().position(|r| r.action == prev_act)
@@ -663,6 +692,7 @@ impl SpotlightView {
             now,
         );
         self.results = self.instant_results.clone();
+        self.results_epoch = self.results_epoch.wrapping_add(1);
         self.selected_index = 0;
         self.armed_confirmation = None;
         self.scrollbar.offset = 0;
@@ -700,6 +730,7 @@ impl SpotlightView {
         if self.results.is_empty() {
             self.selected_index = 0;
             self.scrollbar.offset = 0;
+            self.sync_preview_tracker();
             self.clear_quicklook_preview();
             return;
         }
@@ -1166,9 +1197,7 @@ impl SpotlightView {
                     .h(px(m.list_row_height))
                     .px(px(14.0))
                     .py(px(9.0))
-                    .bg(rgb(row_bg))
                     .border_b_1()
-                    .border_color(rgb(row_divider))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1245,7 +1274,21 @@ impl SpotlightView {
                             ),
                     );
                 }
-                items_col = items_col.child(row_el);
+                if self.animate_ui {
+                    items_col = items_col.child(
+                        row_el
+                            .animated(
+                                ("sl-row-bg", row_anim_key(self.results_epoch, idx)),
+                                Motion::ease_out(ms(SPOTLIGHT_ROW_FADE_MS)),
+                            )
+                            .bg(row_bg)
+                            .border_color(row_divider),
+                    );
+                } else {
+                    items_col = items_col.child(
+                        row_el.bg(rgb(row_bg)).border_color(rgb(row_divider)),
+                    );
+                }
             }
         }
 
@@ -1303,6 +1346,38 @@ impl SpotlightView {
         show_loading: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let pane_el = self.build_preview_pane_inner(pane_w, pane_h, show_loading, cx);
+        if self.animate_ui {
+            let switch_gen = self.preview_tracker.generation();
+            let tl = spotlight_preview_switch_timeline();
+            div()
+                .flex_1()
+                .h_full()
+                .overflow_hidden()
+                .child(pane_el.size_full().with_keyframes(
+                    "sl-preview-switch",
+                    switch_gen,
+                    tl,
+                    |el, (alpha, dx)| {
+                        if dx.abs() < 0.01 && (alpha - 1.0).abs() < 0.001 {
+                            el
+                        } else {
+                            el.relative().left(px(dx)).opacity(alpha.clamp(0.0, 1.0))
+                        }
+                    },
+                ))
+        } else {
+            pane_el
+        }
+    }
+
+    fn build_preview_pane_inner(
+        &mut self,
+        pane_w: f32,
+        pane_h: f32,
+        show_loading: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let Some(selected) = self.results.get(self.selected_index).cloned() else {
             let m = self.theme.metrics();
             let mut empty_pane = div()
@@ -1913,19 +1988,27 @@ impl SpotlightView {
             } else {
                 self.theme.control_highlight
             };
-            pane = pane.child(
-                div()
-                    .mt(px(4.0))
-                    .bg(rgb(banner_bg))
-                    .border_1()
-                    .border_color(rgb(self.theme.control_highlight))
-                    .rounded(px(2.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .text_size(px(m.plain_font))
-                    .text_color(rgb(banner_fg))
-                    .child(feedback.clone()),
-            );
+            let banner = div()
+                .bg(rgb(banner_bg))
+                .border_1()
+                .border_color(rgb(self.theme.control_highlight))
+                .rounded(px(2.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .text_size(px(m.plain_font))
+                .text_color(rgb(banner_fg))
+                .child(feedback.clone());
+            if self.animate_ui {
+                pane = pane.child(div().mt(px(4.0)).overflow_hidden().child(
+                    banner.with_appear_transition(
+                        "sl-feedback-appear",
+                        Transition::move_edge(Edge::Bottom, 6.0).combined(Transition::opacity()),
+                        Motion::ease_out(ms(SPOTLIGHT_FEEDBACK_APPEAR_MS)),
+                    ),
+                ));
+            } else {
+                pane = pane.child(banner.mt(px(4.0)));
+            }
         }
 
         pane
@@ -2002,201 +2085,188 @@ impl Render for SpotlightView {
         let left = self.render_results_list(list_h, cx);
         let right = self.render_preview_pane(right_w, list_h, show_loading, cx);
 
-        div()
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+        let content_col = div()
             .size_full()
-            .bg(rgb(panel_bg))
-            .border_1()
-            .border_color(rgb(outer_border))
+            .flex()
+            .flex_col()
+            // Dedicated 12px top drag handle strip
             .child(
                 div()
-                    .size_full()
+                    .w_full()
+                    .h(px(12.0))
+                    .bg(rgb(panel_bg))
                     .flex()
-                    .flex_col()
-                    .border_t_1()
-                    .border_l_1()
-                    .border_color(rgb(bevel_hi))
-                    // Dedicated 12px top drag handle strip
+                    .items_center()
+                    .justify_center()
                     .child(
                         div()
-                            .w_full()
-                            .h(px(12.0))
-                            .bg(rgb(panel_bg))
+                            .w(px(28.0))
+                            .h(px(2.0))
+                            .bg(rgb(divider_col))
+                            .rounded(px(1.0)),
+                    ),
+            )
+            // Authentic BTextControl search bar
+            .child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .pb(px(10.0))
+                    .pt(px(2.0))
+                    .bg(rgb(panel_bg))
+                    .child(renku_text_control_with_state(
+                        &self.theme,
+                        &self.input,
+                        self.catalog.tr("Search apps, files, or calculate..."),
+                        input_fs,
+                        ControlState::FOCUSED,
+                        clear_btn,
+                    )),
+            )
+            .child(renku_separator(&self.theme))
+            // Split Body
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .overflow_hidden()
+                    .child(
+                        div().w(px(390.0)).h_full().child(recessed_outer_frame(
+                            &self.theme,
+                            true,
+                            left,
+                        )),
+                    )
+                    .child(renku_separator_vertical(&self.theme))
+                    .child(right),
+            )
+            .child(renku_separator(&self.theme))
+            // Bottom Status Bar
+            .child(
+                div()
+                    .w_full()
+                    .h(px(m.sub_font + 20.0))
+                    .pl(px(12.0))
+                    .pr(px(6.0))
+                    .bg(rgb(panel_bg))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child({
+                        let mut footer_hints = div()
                             .flex()
+                            .flex_row()
                             .items_center()
-                            .justify_center()
-                            .child(
+                            .gap(px(14.0));
+                        if let Some(enter_key) = footer.enter_label_key {
+                            let idx = self.selected_index;
+                            footer_hints = footer_hints.child(
                                 div()
-                                    .w(px(28.0))
-                                    .h(px(2.0))
-                                    .bg(rgb(divider_col))
-                                    .rounded(px(1.0)),
-                            ),
-                    )
-                    // Authentic BTextControl search bar
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .pb(px(10.0))
-                            .pt(px(2.0))
-                            .bg(rgb(panel_bg))
-                            .child(renku_text_control_with_state(
-                                &self.theme,
-                                &self.input,
-                                self.catalog.tr("Search apps, files, or calculate..."),
-                                input_fs,
-                                ControlState::FOCUSED,
-                                clear_btn,
-                            )),
-                    )
-                    .child(renku_separator(&self.theme))
-                    // Split Body
-                    .child(
-                        div()
-                            .flex_1()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .overflow_hidden()
-                            .child(
-                                div().w(px(390.0)).h_full().child(recessed_outer_frame(
-                                    &self.theme,
-                                    true,
-                                    left,
-                                )),
-                            )
-                            .child(renku_separator_vertical(&self.theme))
-                            .child(right),
-                    )
-                    .child(renku_separator(&self.theme))
-                    // Bottom Status Bar
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(m.sub_font + 20.0))
-                            .pl(px(12.0))
-                            .pr(px(6.0))
-                            .bg(rgb(panel_bg))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child({
-                                let mut footer_hints = div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(14.0));
-                                if let Some(enter_key) = footer.enter_label_key {
-                                    let idx = self.selected_index;
-                                    footer_hints = footer_hints.child(
+                                    .gap(px(6.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _ev, _win, cx| {
+                                            this.execute_index(idx, false, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(renku_keycap(&self.theme, "Enter"))
+                                    .child(
                                         div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _ev, _win, cx| {
-                                                    this.execute_index(idx, false, cx);
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(renku_keycap(&self.theme, "Enter"))
-                                            .child(
-                                                div()
-                                                    .pb(px(3.0))
-                                                    .text_size(px(m.sub_font))
-                                                    .text_color(rgb(self.theme.panel_text))
-                                                    .child(self.catalog.tr(enter_key).to_string()),
-                                            ),
-                                    );
-                                }
-                                if footer.show_quicklook {
-                                    let idx = self.selected_index;
-                                    footer_hints = footer_hints.child(
+                                            .pb(px(3.0))
+                                            .text_size(px(m.sub_font))
+                                            .text_color(rgb(self.theme.panel_text))
+                                            .child(self.catalog.tr(enter_key).to_string()),
+                                    ),
+                            );
+                        }
+                        if footer.show_quicklook {
+                            let idx = self.selected_index;
+                            footer_hints = footer_hints.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _ev, _win, cx| {
+                                            this.popout_quicklook(idx, cx);
+                                        }),
+                                    )
+                                    .child(renku_keycap(&self.theme, "Shift+Space"))
+                                    .child(
                                         div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _ev, _win, cx| {
-                                                    this.popout_quicklook(idx, cx);
-                                                }),
-                                            )
-                                            .child(renku_keycap(&self.theme, "Shift+Space"))
+                                            .pb(px(3.0))
+                                            .text_size(px(m.sub_font))
+                                            .text_color(rgb(self.theme.panel_text))
                                             .child(
-                                                div()
-                                                    .pb(px(3.0))
-                                                    .text_size(px(m.sub_font))
-                                                    .text_color(rgb(self.theme.panel_text))
-                                                    .child(
-                                                        self.catalog.tr("Quick Look").to_string(),
-                                                    ),
+                                                self.catalog.tr("Quick Look").to_string(),
                                             ),
-                                    );
-                                }
-                                if footer.show_reveal {
-                                    let idx = self.selected_index;
-                                    footer_hints = footer_hints.child(
+                                    ),
+                            );
+                        }
+                        if footer.show_reveal {
+                            let idx = self.selected_index;
+                            footer_hints = footer_hints.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _ev, _win, cx| {
+                                            this.execute_index(idx, true, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(renku_keycap(&self.theme, "Alt+Enter"))
+                                    .child(
                                         div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _ev, _win, cx| {
-                                                    this.execute_index(idx, true, cx);
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(renku_keycap(&self.theme, "Alt+Enter"))
+                                            .pb(px(3.0))
+                                            .text_size(px(m.sub_font))
+                                            .text_color(rgb(self.theme.panel_text))
                                             .child(
-                                                div()
-                                                    .pb(px(3.0))
-                                                    .text_size(px(m.sub_font))
-                                                    .text_color(rgb(self.theme.panel_text))
-                                                    .child(
-                                                        self.catalog
-                                                            .tr("Reveal in Tracker")
-                                                            .to_string(),
-                                                    ),
+                                                self.catalog
+                                                    .tr("Reveal in Tracker")
+                                                    .to_string(),
                                             ),
-                                    );
-                                }
-                                footer_hints.child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _ev, _win, cx| {
-                                                this.handle_escape(cx);
-                                            }),
-                                        )
-                                        .child(renku_keycap(&self.theme, "Esc"))
-                                        .child(
-                                            div()
-                                                .pb(px(3.0))
-                                                .text_size(px(m.sub_font))
-                                                .text_color(rgb(self.theme.panel_text))
-                                                .child(
-                                                    self.catalog
-                                                        .tr(footer.esc_label_key)
-                                                        .to_string(),
-                                                ),
-                                        ),
+                                    ),
+                            );
+                        }
+                        footer_hints.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _ev, _win, cx| {
+                                        this.handle_escape(cx);
+                                    }),
                                 )
-                            })
+                                .child(renku_keycap(&self.theme, "Esc"))
+                                .child(
+                                    div()
+                                        .pb(px(3.0))
+                                        .text_size(px(m.sub_font))
+                                        .text_color(rgb(self.theme.panel_text))
+                                        .child(
+                                            self.catalog
+                                                .tr(footer.esc_label_key)
+                                                .to_string(),
+                                        ),
+                                ),
+                        )
+                    })
                             .child(
                                 div()
                                     .flex()
@@ -2232,7 +2302,38 @@ impl Render for SpotlightView {
                                             .child(div().w(px(4.0)).h(px(1.5)).bg(rgb(divider_col))),
                                     ),
                             ),
-                    ),
+            );
+
+        let body_el: gpui::AnyElement = if self.animate_ui {
+            content_col
+                .with_appear_transition(
+                    "sl-launcher-appear",
+                    Transition::move_edge(Edge::Top, SPOTLIGHT_APPEAR_OFFSET_Y)
+                        .combined(Transition::opacity()),
+                    Motion::ease_out_cubic(ms(SPOTLIGHT_APPEAR_MS)).warmup_frames(1),
+                )
+                .into_any_element()
+        } else {
+            content_col.into_any_element()
+        };
+
+        div()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .size_full()
+            .bg(rgb(panel_bg))
+            .border_1()
+            .border_color(rgb(outer_border))
+            .child(
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .border_t_1()
+                    .border_l_1()
+                    .border_color(rgb(bevel_hi))
+                    .child(body_el),
             )
     }
 }

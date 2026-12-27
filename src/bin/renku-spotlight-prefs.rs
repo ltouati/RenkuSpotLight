@@ -14,12 +14,14 @@ use gpui::{
     WindowOptions, div, px, rgb, size,
 };
 use gpui_renku::RenkuPlatform;
+use renku_kit::animation::{Edge, Motion, RenkuAnimateExt, Transition, ms};
 use renku_kit::{
     B_DARKEN_2_TINT, ButtonStyle, ControlLookMetrics, ControlState, HaikuTheme, ScrollBarState,
     TabViewState, TextAlignment, TextInputState, recessed_outer_frame, renku_button,
     renku_checkbox, renku_group_frame, renku_separator, renku_string_view, renku_tab_view,
-    renku_text_control_with_state, renku_vertical_scrollbar, tint_color,
+    renku_tab_view_animated, renku_text_control_with_state, renku_vertical_scrollbar, tint_color,
 };
+use renku_spotlight::anim::SPOTLIGHT_FEEDBACK_APPEAR_MS;
 use renku_spotlight::desktop::pick_directory_dialog;
 use renku_spotlight::frecency::FrecencyStore;
 use renku_spotlight::i18n::Catalog;
@@ -80,6 +82,7 @@ struct SpotlightPrefsView {
     theme: HaikuTheme,
     settings: SpotlightSettings,
     tabs: TabViewState,
+    animate_ui: bool,
     plugin_count: usize,
     input: TextInputState,
     scrollbar: ScrollBarState,
@@ -94,6 +97,7 @@ impl SpotlightPrefsView {
         catalog: Catalog,
         theme: HaikuTheme,
         initial_tab: usize,
+        animate_ui: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -115,6 +119,7 @@ impl SpotlightPrefsView {
             theme,
             settings,
             tabs,
+            animate_ui,
             plugin_count,
             input: TextInputState::new(""),
             scrollbar,
@@ -670,17 +675,23 @@ impl Render for SpotlightPrefsView {
         };
 
         let entity = cx.entity().clone();
-        let tab_view = renku_tab_view(
-            &self.theme,
-            &self.tabs,
-            move |idx, _ev, _win, app| {
-                entity.update(app, |this, cx| {
-                    this.tabs.select(idx);
-                    cx.notify();
-                });
-            },
-            tab_content,
-        );
+        let on_tab_select = move |idx: usize, _ev: &MouseDownEvent, _win: &mut Window, app: &mut gpui::App| {
+            entity.update(app, |this, cx| {
+                this.tabs.select(idx);
+                cx.notify();
+            });
+        };
+        let tab_view = if self.animate_ui {
+            renku_tab_view_animated(
+                "sl-prefs-tabs",
+                &self.theme,
+                &self.tabs,
+                on_tab_select,
+                tab_content,
+            )
+        } else {
+            renku_tab_view(&self.theme, &self.tabs, on_tab_select, tab_content)
+        };
 
         let mut root = div()
             .track_focus(&self.focus_handle)
@@ -706,18 +717,27 @@ impl Render for SpotlightPrefsView {
             } else {
                 self.theme.control_highlight
             };
-            root = root.child(
-                div()
-                    .bg(rgb(banner_bg))
-                    .border_1()
-                    .border_color(rgb(self.theme.control_highlight))
-                    .rounded(px(2.0))
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .text_size(px(m.sub_font))
-                    .text_color(rgb(banner_fg))
-                    .child(feedback.clone()),
-            );
+            let banner = div()
+                .bg(rgb(banner_bg))
+                .border_1()
+                .border_color(rgb(self.theme.control_highlight))
+                .rounded(px(2.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .text_size(px(m.sub_font))
+                .text_color(rgb(banner_fg))
+                .child(feedback.clone());
+            if self.animate_ui {
+                root = root.child(div().overflow_hidden().child(
+                    banner.with_appear_transition(
+                        "sl-prefs-feedback",
+                        Transition::move_edge(Edge::Bottom, 6.0).combined(Transition::opacity()),
+                        Motion::ease_out(ms(SPOTLIGHT_FEEDBACK_APPEAR_MS)),
+                    ),
+                ));
+            } else {
+                root = root.child(banner);
+            }
         }
 
         root
@@ -779,6 +799,7 @@ fn main() -> std::process::ExitCode {
         Some(loc) => Catalog::for_locale(&loc),
         None => Catalog::from_environment(),
     };
+    let animate_ui = headless_frames.is_none();
     let theme = HaikuTheme::from_system();
 
     Application::with_platform(platform).run(move |cx| {
@@ -797,7 +818,9 @@ fn main() -> std::process::ExitCode {
                 ..Default::default()
             },
             move |window, cx| {
-                cx.new(|cx| SpotlightPrefsView::new(catalog, theme, initial_tab, window, cx))
+                cx.new(|cx| {
+                    SpotlightPrefsView::new(catalog, theme, initial_tab, animate_ui, window, cx)
+                })
             },
         )
         .detach();
