@@ -1228,7 +1228,7 @@ dependencies = [
 [[package]]
 name = "gpui-renku"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#b7c957a0b037fbc6ada76959057fdd4d09de72e9"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#f91351ed772647177675020d2b94870831ec79b8"
 dependencies = [
  "anyhow",
  "blade-graphics",
@@ -1236,6 +1236,7 @@ dependencies = [
  "fontdue",
  "futures",
  "gpui",
+ "libc",
  "parking_lot 0.13.0",
  "raw-window-handle",
  "renku-window",
@@ -2892,10 +2893,11 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "renku-kit"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#b7c957a0b037fbc6ada76959057fdd4d09de72e9"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#f91351ed772647177675020d2b94870831ec79b8"
 dependencies = [
  "gpui",
  "image",
+ "libc",
  "renku-window",
  "smallvec",
 ]
@@ -2903,7 +2905,7 @@ dependencies = [
 [[package]]
 name = "renku-quicklook"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/RenkuQuickLook?branch=main#10bb85d047723d6e3c44a799ed2c8baf82e2f8cb"
+source = "git+https://github.com/ltouati/RenkuQuickLook?branch=main#f33b9cf26ed31c3e0ce2904bdccc77078f70ab74"
 dependencies = [
  "async-channel",
  "cc",
@@ -2942,7 +2944,7 @@ dependencies = [
 [[package]]
 name = "renku-window"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#b7c957a0b037fbc6ada76959057fdd4d09de72e9"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#f91351ed772647177675020d2b94870831ec79b8"
 dependencies = [
  "cc",
 ]

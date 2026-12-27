@@ -23,10 +23,11 @@ use renku_kit::{
 use renku_spotlight::desktop::pick_directory_dialog;
 use renku_spotlight::frecency::FrecencyStore;
 use renku_spotlight::i18n::Catalog;
-use renku_spotlight::plugins::{DEFAULT_PLUGIN_DIRS, PluginProvider};
+use renku_spotlight::plugins::PluginProvider;
 use renku_spotlight::settings::SpotlightSettings;
 use renku_spotlight::shortcut;
 use renku_spotlight::text_edit::{TextEditOutcome, apply_text_edit_key};
+use std::ffi::OsString;
 use std::process::Command;
 
 const PREFS_SIGNATURE: &str = "application/x-vnd.RenkuOS-SpotlightPrefs";
@@ -636,9 +637,10 @@ impl SpotlightPrefsView {
                         format!("{} ({})", self.catalog.tr("Plugins"), self.plugin_count),
                         ButtonStyle::Standard,
                         cx.listener(|_this, _ev, _win, _cx| {
-                            let dir = DEFAULT_PLUGIN_DIRS[0];
-                            let _ = std::fs::create_dir_all(dir);
-                            let _ = Command::new("/bin/open").arg(dir).spawn();
+                            let dir = renku_kit::user_home_dir("/boot/home")
+                                .join("config/non-packaged/add-ons/RenkuSpotLight");
+                            let _ = renku_kit::create_private_dir_all(&dir);
+                            let _ = Command::new("/bin/open").arg(&dir).spawn();
                         }),
                     )),
             )
@@ -653,6 +655,7 @@ impl Focusable for SpotlightPrefsView {
 
 impl Render for SpotlightPrefsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        renku_kit::flush_evicted_kit_images(window, cx);
         if !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
         }
@@ -722,23 +725,33 @@ impl Render for SpotlightPrefsView {
 }
 
 fn main() -> std::process::ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<OsString> = std::env::args_os().collect();
     let mut headless_frames: Option<u32> = None;
     let mut locale_override: Option<String> = None;
     let mut initial_tab: usize = 0;
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() {
-            "--headless-frames" if i + 1 < args.len() => {
-                headless_frames = Some(args[i + 1].parse::<u32>().unwrap_or(10));
+        match args[i].to_str() {
+            Some("--headless-frames") if i + 1 < args.len() => {
+                headless_frames = Some(
+                    args[i + 1]
+                        .to_str()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(10),
+                );
                 i += 2;
             }
-            "--locale" if i + 1 < args.len() => {
-                locale_override = Some(args[i + 1].clone());
+            Some("--locale") if i + 1 < args.len() => {
+                if let Some(s) = args[i + 1].to_str() {
+                    locale_override = Some(s.to_string());
+                }
                 i += 2;
             }
-            "--tab" if i + 1 < args.len() => {
-                initial_tab = args[i + 1].parse::<usize>().unwrap_or(0);
+            Some("--tab") if i + 1 < args.len() => {
+                initial_tab = args[i + 1]
+                    .to_str()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
                 i += 2;
             }
             _ => i += 1,

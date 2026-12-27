@@ -18,17 +18,10 @@ pub const DEFAULT_PID_PATH: &str = "/boot/home/config/cache/RenkuSpotLight/spotl
 const MIN_SIGNALABLE_PID: u32 = 11;
 const MAX_PID_FILE_BYTES: usize = 64;
 
-#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-const O_NOFOLLOW_FLAG: i32 = 0o100_000;
-#[cfg(all(
-    target_os = "linux",
-    not(any(target_arch = "aarch64", target_arch = "arm"))
-))]
-const O_NOFOLLOW_FLAG: i32 = 0o400_000;
-#[cfg(target_os = "haiku")]
-const O_NOFOLLOW_FLAG: i32 = 0x0000_0040;
-#[cfg(not(any(target_os = "linux", target_os = "haiku")))]
-const O_NOFOLLOW_FLAG: i32 = 0;
+/// Resolves the user-private single-instance toggle PID path honoring `$HOME`.
+pub fn default_pid_path() -> PathBuf {
+    renku_kit::user_home_dir("/boot/home").join("config/cache/RenkuSpotLight/spotlight.pid")
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ToggleOutcome {
@@ -83,7 +76,7 @@ fn open_lock_file(lock_path: &Path) -> std::io::Result<File> {
         .write(true)
         .create(true)
         .mode(0o600)
-        .custom_flags(O_NOFOLLOW_FLAG)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(lock_path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::new(
@@ -225,6 +218,9 @@ mod tests {
             DEFAULT_PID_PATH.contains("/config/cache/"),
             "DEFAULT_PID_PATH should live in user-private cache dir, got {DEFAULT_PID_PATH}"
         );
+        // Regression for SL-C1: O_NOFOLLOW must come from libc and never alias O_CLOEXEC.
+        assert_ne!(libc::O_NOFOLLOW, 0);
+        assert_ne!(libc::O_NOFOLLOW, libc::O_CLOEXEC);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

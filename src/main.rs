@@ -14,11 +14,11 @@ use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, siz
 use gpui_renku::RenkuPlatform;
 use renku_kit::HaikuTheme;
 use renku_spotlight::i18n::{APP_SIGNATURE, Catalog};
-use renku_spotlight::instance::{DEFAULT_PID_PATH, ToggleOutcome, toggle_or_acquire};
+use renku_spotlight::instance::{ToggleOutcome, default_pid_path, toggle_or_acquire};
 use renku_spotlight::providers::SearchEngine;
 use renku_spotlight::settings::SpotlightSettings;
 use renku_spotlight::shortcut;
-use std::path::Path;
+use std::ffi::OsString;
 
 fn print_help() {
     println!("RenkuSpotLight — Unified launcher for RenkuOS");
@@ -34,7 +34,7 @@ fn print_help() {
 }
 
 fn main() -> std::process::ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<OsString> = std::env::args_os().collect();
     let mut headless_frames: Option<u32> = None;
     let mut initial_query = String::new();
     let mut locale_override: Option<String> = None;
@@ -43,12 +43,12 @@ fn main() -> std::process::ExitCode {
 
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
+        match args[i].to_str() {
+            Some("-h" | "--help") => {
                 print_help();
                 return std::process::ExitCode::SUCCESS;
             }
-            "--install-shortcut" => {
+            Some("--install-shortcut") => {
                 let bin = shortcut::resolve_install_binary_path(None);
                 match shortcut::install_global_shortcut(&bin) {
                     Ok(msg) => println!("[OK] {}", msg),
@@ -59,24 +59,31 @@ fn main() -> std::process::ExitCode {
                 }
                 return std::process::ExitCode::SUCCESS;
             }
-            "--no-toggle" => {
+            Some("--no-toggle") => {
                 no_toggle = true;
                 i += 1;
             }
-            "--keep-open" => {
+            Some("--keep-open") => {
                 keep_open = true;
                 i += 1;
             }
-            "--headless-frames" if i + 1 < args.len() => {
-                headless_frames = Some(args[i + 1].parse::<u32>().unwrap_or(10));
+            Some("--headless-frames") if i + 1 < args.len() => {
+                headless_frames = Some(
+                    args[i + 1]
+                        .to_str()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(10),
+                );
                 i += 2;
             }
-            "--query" if i + 1 < args.len() => {
-                initial_query = args[i + 1].clone();
+            Some("--query") if i + 1 < args.len() => {
+                initial_query = args[i + 1].to_string_lossy().into_owned();
                 i += 2;
             }
-            "--locale" if i + 1 < args.len() => {
-                locale_override = Some(args[i + 1].clone());
+            Some("--locale") if i + 1 < args.len() => {
+                if let Some(s) = args[i + 1].to_str() {
+                    locale_override = Some(s.to_string());
+                }
                 i += 2;
             }
             _ => i += 1,
@@ -84,7 +91,8 @@ fn main() -> std::process::ExitCode {
     }
 
     let _instance_guard = if headless_frames.is_none() && !no_toggle {
-        match toggle_or_acquire(Path::new(DEFAULT_PID_PATH), std::process::id()) {
+        let pid_path = default_pid_path();
+        match toggle_or_acquire(&pid_path, std::process::id()) {
             ToggleOutcome::DismissedExisting(pid) => {
                 println!("RenkuSpotLight toggled closed (dismissed PID {}).", pid);
                 return std::process::ExitCode::SUCCESS;

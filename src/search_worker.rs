@@ -3,16 +3,13 @@
 
 //! Cancellable single-slot background search worker for slow providers
 //! (BFS `BQuery`, indexed BFS metadata queries, and external capability plugins)
-//! built on an `mpsc` drain-to-latest command channel with caller-owned
-//! generation tracking and deterministic thread join on `Drop` (zero `Mutex`,
-//! `Condvar`, or `Arc<AtomicU64>`).
+//! backed by a non-blocking latest-request mailbox so the GPUI UI thread NEVER
+//! blocks on `submit()` and the latest active response is never dropped.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
-const MAX_SEARCH_CMD_CAP: usize = 16;
 const MAX_SEARCH_OUT_CAP: usize = 8;
 
 #[derive(Debug)]
@@ -27,13 +24,18 @@ struct PendingJob<Req> {
     cancel: Arc<AtomicBool>,
 }
 
-enum WorkerCmd<Req> {
-    Submit(PendingJob<Req>),
-    Cancel,
+struct MailboxState<Req> {
+    pending: Option<PendingJob<Req>>,
+    shutdown: bool,
+}
+
+struct SearchMailbox<Req> {
+    state: Mutex<MailboxState<Req>>,
+    notify: Condvar,
 }
 
 pub struct AsyncSearchWorker<Req: Send + 'static> {
-    cmd_tx: Option<mpsc::SyncSender<WorkerCmd<Req>>>,
+    mailbox: Arc<SearchMailbox<Req>>,
     active_cancel: Option<Arc<AtomicBool>>,
     shutdown: Arc<AtomicBool>,
     generation: u64,
@@ -47,50 +49,36 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
         F: FnMut(Req, &AtomicBool) -> Res + Send + 'static,
     {
         let (out_tx, out_rx) = async_channel::bounded(MAX_SEARCH_OUT_CAP);
-        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<WorkerCmd<Req>>(MAX_SEARCH_CMD_CAP);
+        let out_rx_evict = out_rx.clone();
+        let mailbox = Arc::new(SearchMailbox {
+            state: Mutex::new(MailboxState {
+                pending: None,
+                shutdown: false,
+            }),
+            notify: Condvar::new(),
+        });
+        let mailbox_bg = Arc::clone(&mailbox);
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_bg = Arc::clone(&shutdown);
 
         let worker = match thread::Builder::new()
             .name("spotlight-search-worker".to_string())
             .spawn(move || {
-                let mut pending: Option<PendingJob<Req>> = None;
-
-                let apply_cmd =
-                    |cmd: WorkerCmd<Req>, pending: &mut Option<PendingJob<Req>>| match cmd {
-                        WorkerCmd::Submit(job) => {
-                            if let Some(old) = pending.replace(job) {
-                                old.cancel.store(true, Ordering::Release);
-                            }
-                        }
-                        WorkerCmd::Cancel => {
-                            if let Some(old) = pending.take() {
-                                old.cancel.store(true, Ordering::Release);
-                            }
-                        }
-                    };
-
                 loop {
-                    if shutdown_bg.load(Ordering::Acquire) {
-                        return;
-                    }
-                    if pending.is_none() {
-                        match cmd_rx.recv() {
-                            Ok(cmd) => apply_cmd(cmd, &mut pending),
-                            Err(_) => return,
+                    let job = {
+                        let mut st = mailbox_bg.state.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if st.shutdown || shutdown_bg.load(Ordering::Acquire) {
+                                return;
+                            }
+                            if let Some(j) = st.pending.take() {
+                                break j;
+                            }
+                            st = mailbox_bg
+                                .notify
+                                .wait(st)
+                                .unwrap_or_else(|e| e.into_inner());
                         }
-                    }
-
-                    loop {
-                        match cmd_rx.try_recv() {
-                            Ok(cmd) => apply_cmd(cmd, &mut pending),
-                            Err(mpsc::TryRecvError::Empty) => break,
-                            Err(mpsc::TryRecvError::Disconnected) => return,
-                        }
-                    }
-
-                    let Some(job) = pending.take() else {
-                        continue;
                     };
 
                     if job.cancel.load(Ordering::Acquire) || shutdown_bg.load(Ordering::Acquire) {
@@ -102,7 +90,9 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
                             generation: job.generation,
                             payload,
                         };
-                        for _ in 0..25 {
+                        // Non-blocking delivery: evict one stale queued response if full
+                        // so the active latest response is never silently dropped (SL-H2).
+                        for _ in 0..=MAX_SEARCH_OUT_CAP {
                             match out_tx.try_send(msg) {
                                 Ok(()) => break,
                                 Err(async_channel::TrySendError::Full(returned)) => {
@@ -111,8 +101,8 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
                                     {
                                         break;
                                     }
+                                    let _ = out_rx_evict.try_recv();
                                     msg = returned;
-                                    thread::sleep(Duration::from_millis(2));
                                 }
                                 Err(async_channel::TrySendError::Closed(_)) => return,
                             }
@@ -129,7 +119,7 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
 
         (
             Self {
-                cmd_tx: Some(cmd_tx),
+                mailbox,
                 active_cancel: None,
                 shutdown,
                 generation: 0,
@@ -143,7 +133,8 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
         self.generation
     }
 
-    /// Cancels any active or queued search immediately and submits `request`.
+    /// Cancels any active or queued search immediately and submits `request`
+    /// without ever blocking the caller thread.
     pub fn submit(&mut self, request: Req) -> u64 {
         self.generation = self.generation.wrapping_add(1).max(1);
         let next_gen = self.generation;
@@ -152,12 +143,16 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_cancel = Some(Arc::clone(&cancel));
-        if let Some(tx) = self.cmd_tx.as_ref() {
-            let _ = tx.send(WorkerCmd::Submit(PendingJob {
+        let mut st = self.mailbox.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.shutdown {
+            if let Some(old) = st.pending.replace(PendingJob {
                 generation: next_gen,
                 request,
                 cancel,
-            }));
+            }) {
+                old.cancel.store(true, Ordering::Release);
+            }
+            self.mailbox.notify.notify_one();
         }
         next_gen
     }
@@ -168,8 +163,9 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
         if let Some(active) = self.active_cancel.take() {
             active.store(true, Ordering::Release);
         }
-        if let Some(tx) = self.cmd_tx.as_ref() {
-            let _ = tx.try_send(WorkerCmd::Cancel);
+        let mut st = self.mailbox.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = st.pending.take() {
+            old.cancel.store(true, Ordering::Release);
         }
     }
 }
@@ -180,7 +176,12 @@ impl<Req: Send + 'static> Drop for AsyncSearchWorker<Req> {
         if let Some(active) = self.active_cancel.take() {
             active.store(true, Ordering::Release);
         }
-        drop(self.cmd_tx.take());
+        {
+            let mut st = self.mailbox.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.shutdown = true;
+            st.pending = None;
+        }
+        self.mailbox.notify.notify_all();
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }
@@ -230,5 +231,57 @@ mod tests {
         assert_eq!(rx.recv_blocking().unwrap().payload, "2:b");
         drop(worker);
         assert!(rx.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn burst_submit_never_blocks_and_full_output_preserves_latest_response() {
+        use std::sync::Barrier;
+        use std::time::Instant;
+
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let entered_bg = Arc::clone(&entered);
+        let release_bg = Arc::clone(&release);
+
+        let (mut worker, rx) = AsyncSearchWorker::new(move |id: u32, _cancel: &AtomicBool| {
+            if id == 1 {
+                entered_bg.wait();
+                release_bg.wait();
+            }
+            id
+        });
+        let _ = worker.submit(1);
+        entered.wait();
+
+        let t0 = Instant::now();
+        let mut last_gen = 0;
+        for id in 2..=150 {
+            last_gen = worker.submit(id);
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "burst submit must never block the UI thread"
+        );
+        release.wait();
+
+        let resp = rx.recv_blocking().expect("latest search response");
+        assert_eq!(resp.generation, last_gen);
+        assert_eq!(resp.payload, 150);
+
+        drop(worker);
+        let (mut worker2, rx2) = AsyncSearchWorker::new(|id: u32, _cancel: &AtomicBool| id);
+        let mut latest_gen = 0;
+        for id in 1..=(MAX_SEARCH_OUT_CAP as u32 + 6) {
+            latest_gen = worker2.submit(id);
+            thread::sleep(Duration::from_millis(2));
+        }
+        thread::sleep(Duration::from_millis(25));
+        let mut items = Vec::new();
+        while let Ok(r) = rx2.try_recv() {
+            items.push(r);
+        }
+        let last = items.last().expect("latest response must not be dropped");
+        assert_eq!(last.generation, latest_gen);
+        assert_eq!(last.payload, MAX_SEARCH_OUT_CAP as u32 + 6);
     }
 }

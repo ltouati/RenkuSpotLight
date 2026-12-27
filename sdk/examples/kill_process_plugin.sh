@@ -68,7 +68,9 @@ NF >= 5 {
   low = tolower(name)
   if (low ~ /(kernel_team|launch_daemon|registrar|app_server|input_server|package_daemon|mount_server|net_server|syslog_daemon|power_daemon|deskbar|tracker|renkuspotlight|kill_process_plugin)/) next
   if (filt != "" && index(low, tolower(filt)) == 0) next
+  gsub(/\\/, "\\\\", name)
   gsub(/"/, "\\\"", name)
+  gsub(/[\001-\037]/, " ", name)
   printf "{\"title\":\"Kill %s (PID %s)\",\"subtitle\":\"Send SIGTERM to team %s\",\"score\":9200,\"badges\":[\"Plugin\",\"Process\"],\"detail_lines\":[\"Team: %s\",\"PID: %s\"],\"execute_action\":\"kill:%s\"}\n", name, tid, tid, name, tid, tid
   count++
   if (count >= 10) exit

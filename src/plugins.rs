@@ -266,12 +266,28 @@ fn set_nonblocking_fd(fd: libc::c_int) {
     }
 }
 
-fn drain_pipe_nonblocking<R: Read>(pipe: &mut Option<R>, buf: &mut Vec<u8>, cap: usize) {
+const MAX_DRAIN_CHUNKS_PER_TURN: usize = 16;
+const MAX_PLUGIN_DRAIN_BYTES: usize = MAX_PLUGIN_STDOUT_BYTES * 8; // 512 KiB hard wire cap
+
+/// Drains up to `MAX_DRAIN_CHUNKS_PER_TURN` non-blocking chunks from `pipe`
+/// without exceeding `deadline`, retrying on `EINTR`. Returns `true` if total
+/// drained bytes exceeded `max_drain` (flood/infinite-stdout DoS guard, SL-H1).
+fn drain_pipe_nonblocking<R: Read>(
+    pipe: &mut Option<R>,
+    buf: &mut Vec<u8>,
+    cap: usize,
+    total_drained: &mut usize,
+    max_drain: usize,
+    deadline: Instant,
+) -> bool {
     let Some(reader) = pipe.as_mut() else {
-        return;
+        return false;
     };
     let mut chunk = [0u8; 4096];
-    loop {
+    for _ in 0..MAX_DRAIN_CHUNKS_PER_TURN {
+        if Instant::now() >= deadline {
+            break;
+        }
         match reader.read(&mut chunk) {
             Ok(0) => {
                 *pipe = None;
@@ -282,7 +298,12 @@ fn drain_pipe_nonblocking<R: Read>(pipe: &mut Option<R>, buf: &mut Vec<u8>, cap:
                 if remain > 0 {
                     buf.extend_from_slice(&chunk[..n.min(remain)]);
                 }
+                *total_drained = total_drained.saturating_add(n);
+                if *total_drained > max_drain {
+                    return true;
+                }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
             Err(_) => {
                 *pipe = None;
@@ -290,6 +311,7 @@ fn drain_pipe_nonblocking<R: Read>(pipe: &mut Option<R>, buf: &mut Vec<u8>, cap:
             }
         }
     }
+    false
 }
 
 /// Runs a plugin subprocess in its own isolated process group with sanitized
@@ -372,12 +394,32 @@ fn run_plugin_command_bounded(
 
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
+    let mut stdout_drained = 0usize;
+    let mut stderr_drained = 0usize;
     let mut exit_status: Option<std::process::ExitStatus> = None;
     let deadline = Instant::now() + timeout;
 
     loop {
-        drain_pipe_nonblocking(&mut stdout_pipe, &mut stdout, MAX_PLUGIN_STDOUT_BYTES);
-        drain_pipe_nonblocking(&mut stderr_pipe, &mut stderr, MAX_PLUGIN_STDOUT_BYTES);
+        let out_flood = drain_pipe_nonblocking(
+            &mut stdout_pipe,
+            &mut stdout,
+            MAX_PLUGIN_STDOUT_BYTES,
+            &mut stdout_drained,
+            MAX_PLUGIN_DRAIN_BYTES,
+            deadline,
+        );
+        let err_flood = drain_pipe_nonblocking(
+            &mut stderr_pipe,
+            &mut stderr,
+            MAX_PLUGIN_STDOUT_BYTES,
+            &mut stderr_drained,
+            MAX_PLUGIN_DRAIN_BYTES,
+            deadline,
+        );
+        if out_flood || err_flood {
+            kill_group(&mut child, exit_status.is_some());
+            return Err("plugin exceeded output limit".to_string());
+        }
 
         if exit_status.is_none() {
             match child.try_wait() {
@@ -744,6 +786,31 @@ mod tests {
                 text.len()
             );
         }
+
+        // Regression for SL-H1: infinite-stdout plugin must NOT live-lock drain loop
+        // past timeout or output limit.
+        let inf_script = dir.join("infinite_stdout.sh");
+        std::fs::write(
+            &inf_script,
+            "#!/bin/sh\nwhile :; do printf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\\n'; done\n",
+        )
+        .expect("write infinite stdout plugin");
+        std::fs::set_permissions(&inf_script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+
+        let inf_start = Instant::now();
+        let inf_res = execute_plugin_action_in_dirs(
+            &inf_script,
+            "inf",
+            std::slice::from_ref(&dir),
+            Duration::from_millis(120),
+        );
+        assert!(inf_res.is_err(), "infinite-stdout plugin must be terminated");
+        assert!(
+            inf_start.elapsed() < Duration::from_millis(800),
+            "infinite-stdout plugin took too long to terminate: {:?}",
+            inf_start.elapsed()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -320,7 +320,7 @@ fn reconstruct_recent_result(
     match e.action_kind.as_str() {
         "open_path" => {
             let path = PathBuf::from(&e.action_value);
-            if !path.exists() || settings.is_excluded(&path) {
+            if !path.is_absolute() || !path.exists() || settings.is_excluded(&path) {
                 return None;
             }
             let is_app = matches!(e.origin_kind.as_str(), "app" | "apps")

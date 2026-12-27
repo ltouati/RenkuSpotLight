@@ -9,6 +9,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+HAIKU_BUILD="${HAIKU_BUILD:-$ROOT_DIR/../haiku-nvmm/generated.x86_64}"
 VERSION="${VERSION:-0.1.0}"
 BINARY="${BINARY:-$ROOT_DIR/target/x86_64-unknown-haiku/release/renku-spotlight}"
 PREFS_BINARY="${PREFS_BINARY:-$ROOT_DIR/target/x86_64-unknown-haiku/release/renku-spotlight-prefs}"
@@ -18,9 +19,9 @@ PACKAGE_TOOL="${PACKAGE_TOOL:-}"
 if [[ -z "$PACKAGE_TOOL" ]]; then
   if command -v package >/dev/null 2>&1; then
     PACKAGE_TOOL="$(command -v package)"
-  elif [[ -x "/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/package/package" ]]; then
-    PACKAGE_TOOL="/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/package/package"
-    export LD_LIBRARY_PATH="/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/lib:${LD_LIBRARY_PATH:-}"
+  elif [[ -x "$HAIKU_BUILD/objects/linux/x86_64/release/tools/package/package" ]]; then
+    PACKAGE_TOOL="$HAIKU_BUILD/objects/linux/x86_64/release/tools/package/package"
+    export LD_LIBRARY_PATH="$HAIKU_BUILD/objects/linux/lib:${LD_LIBRARY_PATH:-}"
   else
     echo "Error: Haiku 'package' tool not found. Set PACKAGE_TOOL=/path/to/package." >&2
     exit 1
@@ -53,9 +54,9 @@ cp "$PREFS_BINARY" "$STAGE_DIR/preferences/Spotlight"
 chmod 0755 "$STAGE_DIR/preferences/Spotlight"
 
 # Attach native Haiku HVIF vector icons + app signatures (ELF resources + BFS attributes via resattr)
-RC_TOOL="${RC_TOOL:-/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/rc/rc}"
-XRES_TOOL="${XRES_TOOL:-/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/xres}"
-RESATTR_TOOL="${RESATTR_TOOL:-/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/objects/linux/x86_64/release/tools/resattr/resattr}"
+RC_TOOL="${RC_TOOL:-$HAIKU_BUILD/objects/linux/x86_64/release/tools/rc/rc}"
+XRES_TOOL="${XRES_TOOL:-$HAIKU_BUILD/objects/linux/x86_64/release/tools/xres}"
+RESATTR_TOOL="${RESATTR_TOOL:-$HAIKU_BUILD/objects/linux/x86_64/release/tools/resattr/resattr}"
 if [[ -x "$RC_TOOL" && -x "$XRES_TOOL" && -f "$ROOT_DIR/packaging/RenkuSpotLight.rdef" ]]; then
   "$RC_TOOL" -o "$STAGE_DIR/app.rsrc" "$ROOT_DIR/packaging/RenkuSpotLight.rdef"
   "$XRES_TOOL" -o "$STAGE_DIR/apps/RenkuSpotLight" "$STAGE_DIR/app.rsrc"

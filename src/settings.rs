@@ -127,8 +127,12 @@ impl SpotlightSettings {
         out.push_str(&format!("enable_plugins={}\n", self.enable_plugins));
         out.push_str(&format!("enable_actions={}\n", self.enable_actions));
         for dir in &self.excluded_dirs {
+            let norm = normalize_dir(dir);
+            if norm.is_empty() {
+                continue;
+            }
             out.push_str("exclude=");
-            out.push_str(dir);
+            out.push_str(&norm);
             out.push('\n');
         }
         atomic_write_file(path, &out)
@@ -252,6 +256,24 @@ mod tests {
         std::fs::write(&cfg, huge).unwrap();
         assert!(read_bounded_file(&cfg, MAX_CONFIG_FILE_BYTES).is_err());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_to_sanitizes_directly_mutated_excluded_dirs() {
+        let dir = std::env::temp_dir().join("renku_spotlight_settings_mutate_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = dir.join("settings.conf");
+
+        let mut s = SpotlightSettings::default();
+        s.excluded_dirs.push("/boot/home/ok\ndismiss_on_blur=false".to_string());
+        s.excluded_dirs.push("/boot/home/clean/".to_string());
+        s.save_to(&cfg).expect("save settings");
+
+        let loaded = SpotlightSettings::load_from(&cfg);
+        assert!(loaded.dismiss_on_blur, "injected directive must never be persisted");
+        assert!(loaded.excluded_dirs.contains(&"/boot/home/clean".to_string()));
+        assert!(!loaded.excluded_dirs.iter().any(|d| d.contains('\n')));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

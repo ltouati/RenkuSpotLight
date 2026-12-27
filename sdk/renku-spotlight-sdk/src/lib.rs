@@ -188,6 +188,7 @@ pub fn run_plugin<P: CapabilityPlugin>(plugin: P) {
         }
         Err(err) => {
             eprintln!("{err}");
+            drop(plugin);
             std::process::exit(1);
         }
     }
