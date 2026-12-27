@@ -60,7 +60,11 @@ impl Drop for InstanceGuard {
         {
             let _ = std::fs::remove_file(&self.pid_path);
         }
-        // `_lock_file` drops last, releasing the kernel flock after PID cleanup.
+        // Explicitly unlock the shared open file description before closing so
+        // an in-flight fork()->execve() in another thread cannot hold the flock.
+        if let Some(lock_file) = self._lock_file.take() {
+            let _ = lock_file.unlock();
+        }
     }
 }
 
