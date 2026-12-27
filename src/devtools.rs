@@ -10,7 +10,13 @@
 //! - Web / GitHub / Haiku Docs search (`web <q>`, `g <q>`, `gh <q>`, `haiku <q>`)
 
 use crate::providers::{ResultAction, ResultCategory, SearchProvider, SearchResult};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static UUID_FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(1);
+/// Valid UTC range for 4-digit ISO-8601 formatting (`0001-01-01T00:00:00Z`..=`9999-12-31T23:59:59Z`).
+const MIN_ISO_SECS: i64 = -62_135_596_800;
+const MAX_ISO_SECS: i64 = 253_402_300_799;
 
 pub struct DevToolsProvider;
 
@@ -198,7 +204,8 @@ pub fn generate_uuid_v4() -> String {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let pid = std::process::id() as u128;
-        let mut state = nanos ^ (pid << 64) ^ 0x9e37_79b9_7f4a_7c15_u128;
+        let seq = UUID_FALLBACK_COUNTER.fetch_add(1, Ordering::Relaxed) as u128;
+        let mut state = nanos ^ (pid << 64) ^ (seq.wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ 0x9e37_79b9_7f4a_7c15_u128;
         for chunk in bytes.chunks_mut(8) {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             chunk.copy_from_slice(&(state as u64).to_le_bytes());
@@ -243,8 +250,9 @@ fn eval_uuid(input: &str) -> Option<SearchResult> {
 /// Converts Unix epoch seconds into exact UTC `(year, month, day, hour, min, sec)`
 /// using Howard Hinnant's civil-from-days algorithm (handles leap years accurately).
 pub fn unix_secs_to_utc_iso(secs: i64) -> String {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
+    let clamped = secs.clamp(MIN_ISO_SECS, MAX_ISO_SECS);
+    let days = clamped.div_euclid(86_400);
+    let rem = clamped.rem_euclid(86_400);
     let hour = rem / 3600;
     let minute = (rem % 3600) / 60;
     let second = rem % 60;
@@ -458,6 +466,8 @@ mod tests {
         assert_eq!(unix_secs_to_utc_iso(0), "1970-01-01T00:00:00Z");
         assert_eq!(unix_secs_to_utc_iso(1_709_164_800), "2024-02-29T00:00:00Z"); // leap day
         assert_eq!(unix_secs_to_utc_iso(1_766_677_200), "2025-12-25T15:40:00Z");
+        assert_eq!(unix_secs_to_utc_iso(i64::MIN), "0001-01-01T00:00:00Z");
+        assert_eq!(unix_secs_to_utc_iso(i64::MAX), "9999-12-31T23:59:59Z");
 
         let p = DevToolsProvider;
         let ts_hits = p.search("1766677200", 5);

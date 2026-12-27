@@ -9,9 +9,14 @@ pub struct CalcResult {
     pub formatted: String,
 }
 
+/// Hard upper bound on calculator input length (bytes) and parser recursion
+/// depth so deeply nested pastes (`((((...` or `----...`) cannot overflow the UI stack.
+const MAX_CALC_INPUT_BYTES: usize = 512;
+const MAX_PARSER_DEPTH: usize = 64;
+
 pub fn evaluate(input: &str) -> Option<CalcResult> {
     let trimmed = input.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.len() > MAX_CALC_INPUT_BYTES {
         return None;
     }
 
@@ -30,7 +35,11 @@ pub fn evaluate(input: &str) -> Option<CalcResult> {
     }
 
     let tokens = tokenize(trimmed)?;
-    let mut parser = Parser { tokens: &tokens, pos: 0 };
+    let mut parser = Parser {
+        tokens: &tokens,
+        pos: 0,
+        depth: 0,
+    };
     let value = parser.parse_expr()?;
     if parser.pos != parser.tokens.len() || !value.is_finite() {
         return None;
@@ -66,6 +75,9 @@ fn try_unit_conversion(input: &str) -> Option<CalcResult> {
             None => (1.0, "bytes"),
         };
         let converted = bytes / target_mult;
+        if !converted.is_finite() {
+            return None;
+        }
         let formatted = format!(
             "{} {} -> {} {}",
             format_number(val),
@@ -85,6 +97,9 @@ fn try_unit_conversion(input: &str) -> Option<CalcResult> {
     match (from_low.as_str(), to_low.as_deref()) {
         ("km", None | Some("mi")) => {
             let mi = val * 0.621_371;
+            if !mi.is_finite() {
+                return None;
+            }
             return Some(CalcResult {
                 expression: input.to_string(),
                 formatted: format!("{} km -> {} mi", format_number(val), format_number(mi)),
@@ -92,6 +107,9 @@ fn try_unit_conversion(input: &str) -> Option<CalcResult> {
         }
         ("mi", None | Some("km")) => {
             let km = val * 1.609_344;
+            if !km.is_finite() {
+                return None;
+            }
             return Some(CalcResult {
                 expression: input.to_string(),
                 formatted: format!("{} mi -> {} km", format_number(val), format_number(km)),
@@ -99,6 +117,9 @@ fn try_unit_conversion(input: &str) -> Option<CalcResult> {
         }
         ("c", Some("f")) => {
             let f = val * 9.0 / 5.0 + 32.0;
+            if !f.is_finite() {
+                return None;
+            }
             return Some(CalcResult {
                 expression: input.to_string(),
                 formatted: format!("{} C -> {} F", format_number(val), format_number(f)),
@@ -106,6 +127,9 @@ fn try_unit_conversion(input: &str) -> Option<CalcResult> {
         }
         ("f", Some("c")) => {
             let c = (val - 32.0) * 5.0 / 9.0;
+            if !c.is_finite() {
+                return None;
+            }
             return Some(CalcResult {
                 expression: input.to_string(),
                 formatted: format!("{} F -> {} C", format_number(val), format_number(c)),
@@ -132,8 +156,13 @@ fn byte_unit(unit: &str) -> Option<(f64, &'static str)> {
 }
 
 pub fn format_number(val: f64) -> String {
+    if !val.is_finite() {
+        return String::new();
+    }
     if (val.fract()).abs() < 1e-9 && val.abs() < 1e15 {
         format_with_commas(val.round() as i64)
+    } else if val.abs() >= 1e15 {
+        format!("{val:.4e}")
     } else {
         let s = format!("{:.4}", val);
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
@@ -222,6 +251,7 @@ fn tokenize(s: &str) -> Option<Vec<Token>> {
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -270,20 +300,32 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Option<f64> {
+        if self.depth >= MAX_PARSER_DEPTH {
+            return None;
+        }
         match self.peek()? {
             Token::Minus => {
                 self.pos += 1;
-                Some(-self.parse_unary()?)
+                self.depth += 1;
+                let res = self.parse_unary().map(|v| -v);
+                self.depth -= 1;
+                res
             }
             Token::Plus => {
                 self.pos += 1;
-                self.parse_unary()
+                self.depth += 1;
+                let res = self.parse_unary();
+                self.depth -= 1;
+                res
             }
             _ => self.parse_primary(),
         }
     }
 
     fn parse_primary(&mut self) -> Option<f64> {
+        if self.depth >= MAX_PARSER_DEPTH {
+            return None;
+        }
         match self.peek()? {
             Token::Num(v) => {
                 self.pos += 1;
@@ -291,7 +333,10 @@ impl<'a> Parser<'a> {
             }
             Token::LParen => {
                 self.pos += 1;
-                let inner = self.parse_expr()?;
+                self.depth += 1;
+                let inner = self.parse_expr();
+                self.depth -= 1;
+                let inner = inner?;
                 match self.peek()? {
                     Token::RParen => {
                         self.pos += 1;
@@ -334,5 +379,23 @@ mod tests {
     fn ignores_plain_words() {
         assert_eq!(evaluate("venus"), None);
         assert_eq!(evaluate("MediaPlayer"), None);
+    }
+
+    #[test]
+    fn rejects_deep_recursion_oversized_input_and_non_finite_unit_conversions() {
+        let deep_parens = format!("{}1{}", "(".repeat(200), ")".repeat(200));
+        assert_eq!(evaluate(&deep_parens), None);
+
+        let huge_parens = format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000));
+        assert_eq!(evaluate(&huge_parens), None);
+
+        let deep_unary = format!("{}1", "-".repeat(128));
+        assert_eq!(evaluate(&deep_unary), None);
+
+        assert_eq!(evaluate("1e308 TiB"), None);
+        assert_eq!(evaluate("1.5e308 mi to km"), None);
+        assert_eq!(evaluate("1e308 c to f"), None);
+        let huge_finite = evaluate("1e308 km to mi").expect("finite km->mi conversion");
+        assert!(huge_finite.formatted.len() < 48, "got {}", huge_finite.formatted);
     }
 }

@@ -13,12 +13,12 @@
 
 use crate::providers::{ResultAction, ResultCategory, SearchProvider, SearchResult};
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
 
 /// Hard per-plugin timeout during live search so a slow or hung plugin never
@@ -27,13 +27,32 @@ pub const PLUGIN_SEARCH_TIMEOUT: Duration = Duration::from_millis(400);
 /// Hard timeout for plugin `--execute <action_id>` invocations so a hung action
 /// never leaves an orphaned process or stalls user feedback.
 pub const PLUGIN_EXECUTE_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_PLUGIN_STDOUT_BYTES: u64 = 64 * 1024;
+const MAX_PLUGIN_STDOUT_BYTES: usize = 64 * 1024;
+const MAX_DISCOVERED_PLUGINS: usize = 32;
+const MAX_PLUGIN_BADGES: usize = 8;
+const MAX_PLUGIN_DETAIL_LINES: usize = 32;
+const MAX_PLUGIN_TEXT_BYTES: usize = 512;
 
 pub const DEFAULT_PLUGIN_DIRS: &[&str] = &[
     "/boot/home/config/non-packaged/add-ons/RenkuSpotLight",
     "/boot/home/config/add-ons/RenkuSpotLight",
     "/boot/system/add-ons/RenkuSpotLight",
 ];
+
+fn default_trusted_plugin_dirs() -> Vec<PathBuf> {
+    let home = renku_kit::user_home_dir("/boot/home");
+    let mut dirs = vec![
+        home.join("config/non-packaged/add-ons/RenkuSpotLight"),
+        home.join("config/add-ons/RenkuSpotLight"),
+    ];
+    for &d in DEFAULT_PLUGIN_DIRS {
+        let p = PathBuf::from(d);
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    dirs
+}
 
 pub struct PluginProvider {
     plugin_dirs: Vec<PathBuf>,
@@ -42,7 +61,7 @@ pub struct PluginProvider {
 impl PluginProvider {
     pub fn default_renku() -> Self {
         Self {
-            plugin_dirs: DEFAULT_PLUGIN_DIRS.iter().map(PathBuf::from).collect(),
+            plugin_dirs: default_trusted_plugin_dirs(),
         }
     }
 
@@ -54,13 +73,22 @@ impl PluginProvider {
     pub fn discover_plugins(&self) -> Vec<PathBuf> {
         let mut plugins = Vec::new();
         for dir in &self.plugin_dirs {
+            if !is_safe_plugin_dir(dir) {
+                continue;
+            }
             if let Ok(rd) = std::fs::read_dir(dir) {
                 for entry in rd.flatten() {
                     let path = entry.path();
-                    if is_executable_file(&path) {
+                    if is_safe_plugin_executable(&path) {
                         plugins.push(path);
+                        if plugins.len() >= MAX_DISCOVERED_PLUGINS {
+                            break;
+                        }
                     }
                 }
+            }
+            if plugins.len() >= MAX_DISCOVERED_PLUGINS {
+                break;
             }
         }
         plugins.sort();
@@ -68,44 +96,109 @@ impl PluginProvider {
     }
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
+fn is_safe_plugin_dir(dir: &Path) -> bool {
+    if !dir.is_absolute()
+        || dir
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return false;
     };
-    meta.is_file() && (meta.permissions().mode() & 0o111) != 0
+    if !meta.file_type().is_dir() {
+        return false;
+    }
+    let mode = meta.permissions().mode();
+    // Reject group- or world-writable plugin directories.
+    (mode & 0o022) == 0
+}
+
+fn is_safe_plugin_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let mode = meta.permissions().mode();
+    // Require executable bit, forbid group/world-writable and setuid/setgid binaries.
+    (mode & 0o111) != 0 && (mode & 0o022) == 0 && (mode & 0o6000) == 0
+}
+
+fn is_confined_to_dirs(plugin: &Path, allowed_dirs: &[PathBuf]) -> bool {
+    let Some(parent) = plugin.parent() else {
+        return false;
+    };
+    if !is_safe_plugin_dir(parent) || !is_safe_plugin_executable(plugin) {
+        return false;
+    }
+    let Ok(canon_parent) = std::fs::canonicalize(parent) else {
+        return false;
+    };
+    allowed_dirs.iter().any(|dir| {
+        is_safe_plugin_dir(dir)
+            && std::fs::canonicalize(dir).is_ok_and(|canon_dir| canon_dir == canon_parent)
+    })
+}
+
+fn clamp_plugin_text(s: &str) -> String {
+    let end = if s.len() > MAX_PLUGIN_TEXT_BYTES {
+        s.floor_char_boundary(MAX_PLUGIN_TEXT_BYTES)
+    } else {
+        s.len()
+    };
+    s[..end]
+        .chars()
+        .filter(|&c| !c.is_control() || c == ' ')
+        .collect()
+}
+
+fn is_safe_action_id(action_id: &str) -> bool {
+    !action_id.is_empty()
+        && action_id.len() <= 128
+        && !action_id.starts_with('-')
+        && action_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
 pub fn parse_plugin_line(line: &str, plugin_path: &Path) -> Option<SearchResult> {
     let val: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
-    let title = val.get("title")?.as_str()?.to_string();
+    let title = clamp_plugin_text(val.get("title")?.as_str()?);
     if title.is_empty() {
         return None;
     }
     let subtitle = val
         .get("subtitle")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        .map(clamp_plugin_text)
+        .unwrap_or_default();
     let score = val
         .get("score")
         .and_then(|v| v.as_u64())
         .unwrap_or(5000)
         .min(u32::MAX as u64) as u32;
-    let badges = val
+    let badges: Vec<String> = val
         .get("badges")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|x| x.as_str().map(String::from))
+                .filter_map(|x| x.as_str().map(clamp_plugin_text))
+                .filter(|s| !s.is_empty())
+                .take(MAX_PLUGIN_BADGES)
                 .collect()
         })
+        .filter(|v: &Vec<String>| !v.is_empty())
         .unwrap_or_else(|| vec!["Plugin".to_string()]);
-    let detail_lines = val
+    let detail_lines: Vec<String> = val
         .get("detail_lines")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|x| x.as_str().map(String::from))
+                .filter_map(|x| x.as_str().map(clamp_plugin_text))
+                .take(MAX_PLUGIN_DETAIL_LINES)
                 .collect()
         })
         .unwrap_or_default();
@@ -113,16 +206,19 @@ pub fn parse_plugin_line(line: &str, plugin_path: &Path) -> Option<SearchResult>
     let execute_action = val
         .get("execute_action")
         .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
+        .filter(|s| is_safe_action_id(s))
         .map(String::from);
+    // Only accept absolute local paths without NUL bytes for `open_path`
+    // (rejects URLs, relative paths, and option-like flags passed to `/bin/open`).
     let open_path = val
         .get("open_path")
         .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty() && !s.contains('\0') && Path::new(s).is_absolute())
         .map(PathBuf::from);
     let copy_value = val
         .get("copy_value")
         .and_then(|v| v.as_str())
-        .map(String::from);
+        .map(clamp_plugin_text);
 
     let (path, action) = if let Some(action_id) = execute_action {
         (
@@ -160,9 +256,45 @@ struct BoundedCommandOutput {
     status: std::process::ExitStatus,
 }
 
-/// Runs a plugin subprocess in its own isolated process group with bounded
-/// stdout/stderr capture, cancellation support, and strict wall-clock timeout.
-/// Never signals an already-reaped PID.
+fn set_nonblocking_fd(fd: libc::c_int) {
+    // SAFETY: `fcntl(F_GETFL/F_SETFL)` on a valid owned pipe fd sets `O_NONBLOCK`.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+fn drain_pipe_nonblocking<R: Read>(pipe: &mut Option<R>, buf: &mut Vec<u8>, cap: usize) {
+    let Some(reader) = pipe.as_mut() else {
+        return;
+    };
+    let mut chunk = [0u8; 4096];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                *pipe = None;
+                break;
+            }
+            Ok(n) => {
+                let remain = cap.saturating_sub(buf.len());
+                if remain > 0 {
+                    buf.extend_from_slice(&chunk[..n.min(remain)]);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => {
+                *pipe = None;
+                break;
+            }
+        }
+    }
+}
+
+/// Runs a plugin subprocess in its own isolated process group with sanitized
+/// environment, bounded non-blocking `poll` stdout/stderr capture (immune to
+/// `setsid()` grandchild pipe hangs), cancellation support, and strict wall-clock timeout.
 fn run_plugin_command_bounded(
     plugin: &Path,
     args: &[&str],
@@ -173,8 +305,13 @@ fn run_plugin_command_bounded(
     if cancel.load(Ordering::Acquire) {
         return Err("plugin execution cancelled".to_string());
     }
+    if !is_safe_plugin_executable(plugin) {
+        return Err("untrusted or non-executable plugin".to_string());
+    }
     let mut cmd = Command::new(plugin);
     cmd.args(args)
+        .current_dir("/")
+        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(if capture_stderr {
@@ -182,10 +319,23 @@ fn run_plugin_command_bounded(
         } else {
             Stdio::null()
         });
+    for key in [
+        "PATH",
+        "HOME",
+        "USER",
+        "LANG",
+        "LC_ALL",
+        "LC_MESSAGES",
+        "TERM",
+        "TMPDIR",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
     // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the plugin
     // subprocess tree in its own process group so timeouts terminate any
-    // grandchild processes (e.g. shell subcommands) cleanly. Fail spawn if
-    // process-group isolation cannot be established.
+    // grandchild processes cleanly.
     unsafe {
         cmd.pre_exec(|| {
             if libc::setpgid(0, 0) != 0 {
@@ -199,64 +349,96 @@ fn run_plugin_command_bounded(
         .map_err(|e| format!("failed to execute plugin: {e}"))?;
     let child_pid = child.id() as libc::pid_t;
 
-    let stdout_pipe = child
-        .stdout
-        .take()
-        .ok_or_else(|| "plugin stdout pipe unavailable".to_string())?;
-    let stdout_reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe
-            .take(MAX_PLUGIN_STDOUT_BYTES)
-            .read_to_end(&mut buf);
-        buf
-    });
+    let mut stdout_pipe = child.stdout.take();
+    if let Some(ref p) = stdout_pipe {
+        set_nonblocking_fd(p.as_raw_fd());
+    }
+    let mut stderr_pipe = child.stderr.take();
+    if let Some(ref p) = stderr_pipe {
+        set_nonblocking_fd(p.as_raw_fd());
+    }
 
-    let stderr_reader = child.stderr.take().map(|stderr_pipe| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr_pipe
-                .take(MAX_PLUGIN_STDOUT_BYTES)
-                .read_to_end(&mut buf);
-            buf
-        })
-    });
-
-    let kill_group = |child: &mut std::process::Child| {
-        if child_pid > 1 {
+    let kill_group = |child: &mut std::process::Child, exited: bool| {
+        if !exited && child_pid > 1 {
             // SAFETY: `child` has not been reaped yet, so `child_pid` still
             // refers exclusively to our isolated process group.
             unsafe {
                 let _ = libc::kill(-child_pid, libc::SIGKILL);
             }
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        let _ = child.kill();
-        let _ = child.wait();
     };
 
-    let start = Instant::now();
-    let status = loop {
-        if cancel.load(Ordering::Acquire) {
-            kill_group(&mut child);
-            return Err("plugin execution cancelled".to_string());
-        }
-        if start.elapsed() >= timeout {
-            kill_group(&mut child);
-            return Err("plugin timed out".to_string());
-        }
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(e) => {
-                kill_group(&mut child);
-                return Err(format!("plugin wait error: {e}"));
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut exit_status: Option<std::process::ExitStatus> = None;
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        drain_pipe_nonblocking(&mut stdout_pipe, &mut stdout, MAX_PLUGIN_STDOUT_BYTES);
+        drain_pipe_nonblocking(&mut stderr_pipe, &mut stderr, MAX_PLUGIN_STDOUT_BYTES);
+
+        if exit_status.is_none() {
+            match child.try_wait() {
+                Ok(Some(st)) => exit_status = Some(st),
+                Ok(None) => {}
+                Err(e) => {
+                    kill_group(&mut child, false);
+                    return Err(format!("plugin wait error: {e}"));
+                }
             }
         }
-    };
 
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+        if exit_status.is_some() && stdout_pipe.is_none() && stderr_pipe.is_none() {
+            break;
+        }
+        if cancel.load(Ordering::Acquire) {
+            kill_group(&mut child, exit_status.is_some());
+            return Err("plugin execution cancelled".to_string());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            if let Some(st) = exit_status {
+                // Child already exited, only a detached grandchild kept a pipe open:
+                // stop draining at deadline and return collected output instead of hanging.
+                return Ok(BoundedCommandOutput {
+                    stdout,
+                    stderr,
+                    status: st,
+                });
+            }
+            kill_group(&mut child, false);
+            return Err("plugin timed out".to_string());
+        }
+
+        let mut fds = [
+            libc::pollfd {
+                fd: stdout_pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stderr_pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let rem_ms = deadline
+            .saturating_duration_since(now)
+            .min(Duration::from_millis(20))
+            .as_millis() as libc::c_int;
+        // SAFETY: `fds` is a valid 2-element `pollfd` array; invalid fds (`-1`) are ignored by POSIX `poll`.
+        let _ = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, rem_ms.max(1)) };
+    }
+
+    let status = match exit_status {
+        Some(st) => st,
+        None => {
+            kill_group(&mut child, false);
+            return Err("plugin wait failed".to_string());
+        }
+    };
     Ok(BoundedCommandOutput {
         stdout,
         stderr,
@@ -264,21 +446,23 @@ fn run_plugin_command_bounded(
     })
 }
 
-/// Invokes a capability plugin's custom `--execute <action_id>` handler with a
-/// bounded wall-clock timeout (`PLUGIN_EXECUTE_TIMEOUT`) and 64 KiB output cap.
+/// Invokes a trusted capability plugin's custom `--execute <action_id>` handler
+/// confined strictly to RenkuSpotLight's trusted add-on directories.
 pub fn execute_plugin_action(plugin: &Path, action_id: &str) -> Result<String, String> {
-    execute_plugin_action_with_timeout(plugin, action_id, PLUGIN_EXECUTE_TIMEOUT)
+    let trusted = default_trusted_plugin_dirs();
+    execute_plugin_action_in_dirs(plugin, action_id, &trusted, PLUGIN_EXECUTE_TIMEOUT)
 }
 
-/// Invokes a capability plugin's `--execute <action_id>` handler with a custom
-/// timeout and bounded stdout/stderr capture.
-pub fn execute_plugin_action_with_timeout(
+/// Invokes a capability plugin's `--execute <action_id>` handler confined to
+/// `allowed_dirs` with a custom timeout and bounded stdout/stderr capture.
+pub fn execute_plugin_action_in_dirs(
     plugin: &Path,
     action_id: &str,
+    allowed_dirs: &[PathBuf],
     timeout: Duration,
 ) -> Result<String, String> {
-    if action_id.is_empty() || !is_executable_file(plugin) {
-        return Err("invalid plugin action".to_string());
+    if !is_safe_action_id(action_id) || !is_confined_to_dirs(plugin, allowed_dirs) {
+        return Err("invalid or untrusted plugin action".to_string());
     }
     let cancel = AtomicBool::new(false);
     let output = run_plugin_command_bounded(
@@ -374,11 +558,17 @@ impl SearchProvider for PluginProvider {
 mod tests {
     use super::*;
 
-    #[test]
-    fn discovers_and_executes_runtime_plugin_from_directory() {
-        let dir = std::env::temp_dir().join("renku_spotlight_plugin_test");
+    fn mk_safe_test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod dir");
+        dir
+    }
+
+    #[test]
+    fn discovers_and_executes_runtime_plugin_from_directory() {
+        let dir = mk_safe_test_dir("renku_spotlight_plugin_test");
 
         let script = dir.join("demo_cap.sh");
         std::fs::write(
@@ -386,9 +576,7 @@ mod tests {
             "#!/bin/sh\nif [ \"$2\" = \"ping\" ]; then\n  printf '{\"title\":\"Pong!\",\"subtitle\":\"Demo Plugin\",\"score\":9000,\"copy_value\":\"pong\"}\\n'\nfi\n",
         )
         .expect("write plugin");
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).expect("chmod");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
         let provider = PluginProvider::from_dirs(vec![dir.clone()]);
         assert_eq!(provider.discover_plugins().len(), 1);
@@ -403,10 +591,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_and_executes_custom_plugin_action() {
-        let dir = std::env::temp_dir().join("renku_spotlight_plugin_exec_test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("mkdir");
+    fn parses_and_executes_custom_plugin_action_and_rejects_unconfined_paths() {
+        let dir = mk_safe_test_dir("renku_spotlight_plugin_exec_test");
 
         let script = dir.join("exec_cap.sh");
         std::fs::write(
@@ -414,9 +600,7 @@ mod tests {
             "#!/bin/sh\nif [ \"$1\" = \"--query\" ] && [ \"$2\" = \"flush\" ]; then\n  printf '{\"title\":\"Flush Cache\",\"subtitle\":\"Custom Action\",\"execute_action\":\"flush-now\"}\\n'\nelif [ \"$1\" = \"--execute\" ] && [ \"$2\" = \"flush-now\" ]; then\n  printf 'Cache flushed!\\n'\nelse\n  exit 1\nfi\n",
         )
         .expect("write plugin");
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).expect("chmod");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
         let provider = PluginProvider::from_dirs(vec![dir.clone()]);
         let hits = provider.search("flush", 5);
@@ -429,24 +613,52 @@ mod tests {
             }
         );
 
-        let feedback = execute_plugin_action(&script, "flush-now").expect("execute action");
+        // SL-H4: executing a binary outside DEFAULT_PLUGIN_DIRS must be rejected.
+        assert!(execute_plugin_action(&script, "flush-now").is_err());
+
+        // Confined to `dir` succeeds cleanly.
+        let feedback = execute_plugin_action_in_dirs(
+            &script,
+            "flush-now",
+            std::slice::from_ref(&dir),
+            PLUGIN_EXECUTE_TIMEOUT,
+        )
+        .expect("execute action");
         assert_eq!(feedback, "Cache flushed!");
-        assert!(execute_plugin_action(&script, "unknown").is_err());
+        assert!(
+            execute_plugin_action_in_dirs(
+                &script,
+                "unknown",
+                std::slice::from_ref(&dir),
+                PLUGIN_EXECUTE_TIMEOUT
+            )
+            .is_err()
+        );
+
+        // SL-H4: symlinks, world-writable plugins, and non-absolute open_path are rejected.
+        let link = dir.join("symlink_cap.sh");
+        std::os::unix::fs::symlink(&script, &link).unwrap();
+        assert!(!is_safe_plugin_executable(&link));
+
+        let writable = dir.join("writable_cap.sh");
+        std::fs::write(&writable, "#!/bin/sh\necho hi\n").unwrap();
+        std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!is_safe_plugin_executable(&writable));
+
+        let url_line = r#"{"title":"Evil","open_path":"https://example.com"}"#;
+        let parsed = parse_plugin_line(url_line, &script).expect("parsed");
+        assert!(matches!(parsed.action, ResultAction::CopyValue(_)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn slow_hanging_plugin_times_out_and_does_not_block() {
-        let dir = std::env::temp_dir().join("renku_spotlight_plugin_timeout_test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("mkdir");
+        let dir = mk_safe_test_dir("renku_spotlight_plugin_timeout_test");
 
         let script = dir.join("hang_cap.sh");
         std::fs::write(&script, "#!/bin/sh\nsleep 5\n").expect("write plugin");
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).expect("chmod");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
         let provider = PluginProvider::from_dirs(vec![dir.clone()]);
         let cancel = AtomicBool::new(false);
@@ -469,20 +681,18 @@ mod tests {
 
     #[test]
     fn hanging_execute_action_times_out_cleanly_and_caps_output() {
-        let dir = std::env::temp_dir().join("renku_spotlight_plugin_exec_timeout_test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("mkdir");
+        let dir = mk_safe_test_dir("renku_spotlight_plugin_exec_timeout_test");
 
         let hang_script = dir.join("hang_exec.sh");
         std::fs::write(&hang_script, "#!/bin/sh\nsleep 5\n").expect("write plugin");
-        let mut perms = std::fs::metadata(&hang_script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&hang_script, perms).expect("chmod");
+        std::fs::set_permissions(&hang_script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
 
         let start = Instant::now();
-        let res = execute_plugin_action_with_timeout(
+        let res = execute_plugin_action_in_dirs(
             &hang_script,
             "hang",
+            std::slice::from_ref(&dir),
             Duration::from_millis(80),
         );
         assert!(res.is_err(), "hanging --execute must fail with timeout");
@@ -498,17 +708,17 @@ mod tests {
             "#!/bin/sh\ndd if=/dev/zero bs=1024 count=64 2>/dev/null | tr '\\0' 'A'\n",
         )
         .expect("write exact plugin");
-        let mut perms2 = std::fs::metadata(&exact_script).unwrap().permissions();
-        perms2.set_mode(0o755);
-        std::fs::set_permissions(&exact_script, perms2).expect("chmod");
+        std::fs::set_permissions(&exact_script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
 
-        let out = execute_plugin_action_with_timeout(
+        let out = execute_plugin_action_in_dirs(
             &exact_script,
             "exact",
+            std::slice::from_ref(&dir),
             Duration::from_secs(2),
         )
         .expect("exact 64 KiB stdout should succeed");
-        assert_eq!(out.len(), MAX_PLUGIN_STDOUT_BYTES as usize);
+        assert_eq!(out.len(), MAX_PLUGIN_STDOUT_BYTES);
 
         let flood_script = dir.join("flood_exec.sh");
         std::fs::write(
@@ -516,20 +726,20 @@ mod tests {
             "#!/bin/sh\ndd if=/dev/zero bs=1024 count=256 2>/dev/null | tr '\\0' 'B'\n",
         )
         .expect("write flood plugin");
-        let mut perms3 = std::fs::metadata(&flood_script).unwrap().permissions();
-        perms3.set_mode(0o755);
-        std::fs::set_permissions(&flood_script, perms3).expect("chmod");
+        std::fs::set_permissions(&flood_script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
 
         let flood_start = Instant::now();
-        let flood_res = execute_plugin_action_with_timeout(
+        let flood_res = execute_plugin_action_in_dirs(
             &flood_script,
             "flood",
+            std::slice::from_ref(&dir),
             Duration::from_secs(2),
         );
         assert!(flood_start.elapsed() < Duration::from_secs(1));
         if let Ok(text) = flood_res {
             assert!(
-                text.len() <= MAX_PLUGIN_STDOUT_BYTES as usize,
+                text.len() <= MAX_PLUGIN_STDOUT_BYTES,
                 "stdout exceeded cap: {}",
                 text.len()
             );

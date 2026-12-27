@@ -14,10 +14,13 @@ pub const FILEPANEL_BIN: &str = "/boot/system/bin/filepanel";
 
 #[cfg(target_os = "haiku")]
 mod sys {
+    use std::collections::HashSet;
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_void};
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
-    use std::collections::HashSet;
+
+    const MAX_RUNNING_APPS: usize = 512;
 
     type AppPathCb = unsafe extern "C" fn(path: *const c_char, user_data: *mut c_void);
 
@@ -31,11 +34,16 @@ mod sys {
         if path.is_null() || user_data.is_null() {
             return;
         }
-        // SAFETY: `user_data` points to the caller's `HashSet<PathBuf>` on the stack.
-        let out = unsafe { &mut *(user_data as *mut HashSet<PathBuf>) };
-        // SAFETY: `path` is a valid NUL-terminated C string from `BPath::Path()`.
-        let s = unsafe { CStr::from_ptr(path) }.to_string_lossy();
-        out.insert(PathBuf::from(s.into_owned()));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: `user_data` points to the caller's `HashSet<PathBuf>` on the stack.
+            let out = unsafe { &mut *(user_data as *mut HashSet<PathBuf>) };
+            if out.len() >= MAX_RUNNING_APPS {
+                return;
+            }
+            // SAFETY: `path` is a valid NUL-terminated C string from `BPath::Path()`.
+            let s = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+            out.insert(PathBuf::from(s.into_owned()));
+        }));
     }
 
     pub fn list_running_apps() -> HashSet<PathBuf> {
@@ -51,7 +59,7 @@ mod sys {
     }
 
     pub fn activate_app(path: &Path) -> bool {
-        let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+        let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
             return false;
         };
         // SAFETY: `c_path` is valid for the duration of the call.
@@ -59,7 +67,7 @@ mod sys {
     }
 
     pub fn reveal_and_select(path: &Path) -> bool {
-        let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+        let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
             return false;
         };
         // SAFETY: `c_path` is valid for the duration of the call.

@@ -607,12 +607,18 @@ impl SpotlightView {
         let args = quicklook_popout_args(path, page);
         self.search_worker.cancel_current();
         self.ql_runner.cancel_current();
+        // Never fall back to an untrusted relative `$PATH` lookup.
         let bin = if Path::new(QUICKLOOK_BINARY_PATH).exists() {
-            QUICKLOOK_BINARY_PATH
+            Some(PathBuf::from(QUICKLOOK_BINARY_PATH))
         } else {
-            "renku-quicklook"
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|d| d.join("RenkuQuickLook")))
+                .filter(|p| p.exists())
         };
-        let _ = Command::new(bin).args(&args).spawn();
+        if let Some(bin) = bin {
+            let _ = Command::new(bin).args(&args).spawn();
+        }
         cx.quit();
     }
 
@@ -727,6 +733,10 @@ impl SpotlightView {
 
         match item.action.clone() {
             ResultAction::OpenPath(path) => {
+                if !path.is_absolute() || !path.exists() {
+                    self.status_feedback = Some(self.catalog.tr("Path not found").to_string());
+                    return;
+                }
                 self.search_worker.cancel_current();
                 self.ql_runner.cancel_current();
                 if reveal_in_tracker {

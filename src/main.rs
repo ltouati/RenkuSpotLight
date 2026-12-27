@@ -3,6 +3,8 @@
 
 //! RenkuOS Spotlight — Unified GPUI (`gpui.rs`) Launcher & Live Search.
 
+#![forbid(unsafe_code)]
+
 mod commands;
 mod inline_preview;
 mod ui;
@@ -31,7 +33,7 @@ fn print_help() {
     println!("  -h, --help               Show this help message");
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let mut headless_frames: Option<u32> = None;
     let mut initial_query = String::new();
@@ -44,7 +46,7 @@ fn main() {
         match args[i].as_str() {
             "-h" | "--help" => {
                 print_help();
-                return;
+                return std::process::ExitCode::SUCCESS;
             }
             "--install-shortcut" => {
                 let bin = shortcut::resolve_install_binary_path(None);
@@ -52,10 +54,10 @@ fn main() {
                     Ok(msg) => println!("[OK] {}", msg),
                     Err(err) => {
                         eprintln!("[ERROR] {}", err);
-                        std::process::exit(1);
+                        return std::process::ExitCode::FAILURE;
                     }
                 }
-                return;
+                return std::process::ExitCode::SUCCESS;
             }
             "--no-toggle" => {
                 no_toggle = true;
@@ -85,7 +87,7 @@ fn main() {
         match toggle_or_acquire(Path::new(DEFAULT_PID_PATH), std::process::id()) {
             ToggleOutcome::DismissedExisting(pid) => {
                 println!("RenkuSpotLight toggled closed (dismissed PID {}).", pid);
-                return;
+                return std::process::ExitCode::SUCCESS;
             }
             ToggleOutcome::Started(guard) => Some(guard),
         }
@@ -106,7 +108,13 @@ fn main() {
     let platform = if let Some(frames) = headless_frames {
         RenkuPlatform::new_headless(frames)
     } else {
-        RenkuPlatform::new(APP_SIGNATURE).expect("failed to initialize RenkuPlatform")
+        match RenkuPlatform::new(APP_SIGNATURE) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("[ERROR] failed to initialize RenkuPlatform: {err}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
     };
 
     let catalog = match &locale_override {
@@ -154,4 +162,5 @@ fn main() {
     println!("============================================================");
     println!("  RenkuOS Spotlight exited cleanly.");
     println!("============================================================");
+    std::process::ExitCode::SUCCESS
 }

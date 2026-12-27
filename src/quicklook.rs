@@ -103,7 +103,14 @@ pub fn compute_footer_hints(
 /// Formats a result subtitle so long filesystem paths are shortened cleanly
 /// with `~/` and a middle ellipsis (`…`) instead of slicing glyphs mid-character.
 pub fn format_compact_subtitle(subtitle: &str, max_chars: usize) -> String {
-    let normalized = if let Some(rest) = subtitle.strip_prefix("/boot/home/") {
+    let home = renku_kit::user_home_dir("/boot/home");
+    let home_str = home.to_string_lossy();
+    let home_prefix = format!("{home_str}/");
+    let normalized = if let Some(rest) = subtitle.strip_prefix(&home_prefix) {
+        format!("~/{rest}")
+    } else if subtitle == home_str.as_ref() {
+        "~".to_string()
+    } else if let Some(rest) = subtitle.strip_prefix("/boot/home/") {
         format!("~/{rest}")
     } else if subtitle == "/boot/home" {
         "~".to_string()
@@ -137,10 +144,11 @@ pub fn quicklook_popout_args(path: &Path, pdf_page_zero_based: usize) -> Vec<Str
         vec![
             "--page".to_string(),
             (pdf_page_zero_based + 1).to_string(),
+            "--".to_string(),
             path_str,
         ]
     } else {
-        vec![path_str]
+        vec!["--".to_string(), path_str]
     }
 }
 
@@ -261,15 +269,21 @@ mod tests {
         let p = Path::new("/boot/home/Desktop/tracemonkey.pdf");
         assert_eq!(
             quicklook_popout_args(p, 0),
-            vec!["/boot/home/Desktop/tracemonkey.pdf".to_string()]
+            vec!["--".to_string(), "/boot/home/Desktop/tracemonkey.pdf".to_string()]
         );
         assert_eq!(
             quicklook_popout_args(p, 3),
             vec![
                 "--page".to_string(),
                 "4".to_string(),
+                "--".to_string(),
                 "/boot/home/Desktop/tracemonkey.pdf".to_string()
             ]
+        );
+        let dash = Path::new("-flag-looking.pdf");
+        assert_eq!(
+            quicklook_popout_args(dash, 0),
+            vec!["--".to_string(), "-flag-looking.pdf".to_string()]
         );
     }
 

@@ -479,10 +479,16 @@ pub fn query_local_ipv4() -> Option<String> {
 }
 
 /// Safely removes all direct entries inside `trash_dir` without following
-/// symlinks outside Trash. Returns the count of removed top-level entries.
+/// symlinks at `trash_dir` itself or inside Trash. Returns the count of removed
+/// top-level entries.
 pub fn empty_trash_dir(trash_dir: &Path) -> Result<usize, String> {
-    if !trash_dir.exists() {
-        return Ok(0);
+    let meta = match std::fs::symlink_metadata(trash_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("failed to inspect Trash directory: {e}")),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("refusing to empty Trash: path is not a regular directory".to_string());
     }
     let rd = std::fs::read_dir(trash_dir)
         .map_err(|e| format!("failed to read Trash directory: {e}"))?;
@@ -1356,6 +1362,16 @@ loop\tHardware type: Local Loopback
 
         let removed_again = empty_trash_dir(&trash).expect("empty already-empty trash");
         assert_eq!(removed_again, 0);
+
+        // If the Trash directory itself is replaced with a symlink to a real directory,
+        // `empty_trash_dir` MUST refuse without deleting anything inside the target.
+        let victim = base.join("victim_dir");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("precious.txt"), "keep").unwrap();
+        let sym_trash = base.join("SymlinkTrash");
+        std::os::unix::fs::symlink(&victim, &sym_trash).unwrap();
+        assert!(empty_trash_dir(&sym_trash).is_err());
+        assert!(victim.join("precious.txt").exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

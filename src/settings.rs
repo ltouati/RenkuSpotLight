@@ -3,67 +3,22 @@
 
 //! Persistent Spotlight settings (excluded search directories with sensible RenkuOS defaults).
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use renku_kit::{atomic_write_private, read_bounded_file_nofollow, user_home_dir};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Maximum size for Spotlight settings and frecency config files (256 KiB).
 pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 256 * 1024;
 
-static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// Reads a UTF-8 configuration file with an upper byte bound so corrupt or
-/// maliciously oversized files cannot exhaust memory.
+/// Reads a UTF-8 configuration file without following symlinks and with an
+/// upper byte bound so corrupt or maliciously oversized files cannot exhaust memory.
 pub(crate) fn read_bounded_file(path: &Path, max_bytes: u64) -> std::io::Result<String> {
-    let file = File::open(path)?;
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)?;
-    if buf.len() as u64 > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "configuration file exceeds maximum allowed size",
-        ));
-    }
-    String::from_utf8(buf)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    read_bounded_file_nofollow(path, max_bytes as usize)
 }
 
 /// Atomically writes `content` to `path` via a `0o600` sibling temp file and
 /// `rename`, preventing partial or torn writes across concurrent processes.
 pub(crate) fn atomic_write_file(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "spotlight".to_string());
-    let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
-    let tmp_path = path.with_file_name(tmp_name);
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp_path)?;
-        f.write_all(content.as_bytes())?;
-        f.flush()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    Ok(())
+    atomic_write_private(path, content.as_bytes()).map_err(std::io::Error::other)
 }
 
 pub const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
@@ -110,7 +65,7 @@ impl Default for SpotlightSettings {
 
 impl SpotlightSettings {
     pub fn default_config_path() -> PathBuf {
-        PathBuf::from("/boot/home/config/settings/RenkuSpotLight/settings.conf")
+        user_home_dir("/boot/home").join("config/settings/RenkuSpotLight/settings.conf")
     }
 
     pub fn load_default() -> Self {
@@ -211,6 +166,9 @@ impl SpotlightSettings {
 
 fn normalize_dir(raw: &str) -> String {
     let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['\n', '\r', '\0']) {
+        return String::new();
+    }
     if trimmed == "/" {
         return "/".to_string();
     }
@@ -295,5 +253,14 @@ mod tests {
         assert!(read_bounded_file(&cfg, MAX_CONFIG_FILE_BYTES).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_newline_and_nul_config_injection_in_excluded_dirs() {
+        let mut s = SpotlightSettings::default();
+        assert!(!s.add_excluded_dir("/boot/home/a\ndismiss_on_blur=false"));
+        assert!(!s.add_excluded_dir("/boot/home/b\renable_files=false"));
+        assert!(!s.add_excluded_dir("/boot/home/c\0evil"));
+        assert!(s.add_excluded_dir("/boot/home/valid_dir"));
     }
 }

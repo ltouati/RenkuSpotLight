@@ -5,6 +5,8 @@
 //! built on `renku-kit` (authentic Haiku `BTabView`, `BCheckBox`, `BTextControl`,
 //! `BButton`, `BScrollBar`, `HaikuControlLook`) with demand-driven 0% idle CPU.
 
+#![forbid(unsafe_code)]
+
 use gpui::{
     AppContext, Application, Bounds, Context, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -719,7 +721,7 @@ impl Render for SpotlightPrefsView {
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let mut headless_frames: Option<u32> = None;
     let mut locale_override: Option<String> = None;
@@ -752,7 +754,13 @@ fn main() {
     let platform = if let Some(frames) = headless_frames {
         RenkuPlatform::new_headless(frames)
     } else {
-        RenkuPlatform::new(PREFS_SIGNATURE).expect("failed to initialize RenkuPlatform")
+        match RenkuPlatform::new(PREFS_SIGNATURE) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("[ERROR] failed to initialize RenkuPlatform: {err}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
     };
     let catalog = match locale_override {
         Some(loc) => Catalog::for_locale(&loc),
@@ -781,6 +789,7 @@ fn main() {
         )
         .detach();
     });
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]

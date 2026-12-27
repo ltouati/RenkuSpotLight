@@ -7,6 +7,7 @@ fn main() {
         println!("cargo:rerun-if-changed=cpp/shortcut_installer.cpp");
         println!("cargo:rerun-if-changed=cpp/bfs_query_shim.cpp");
         println!("cargo:rerun-if-changed=cpp/haiku_desktop_bridge.cpp");
+        println!("cargo:rerun-if-env-changed=HAIKU_SYSROOT");
         let sysroot = std::env::var("HAIKU_SYSROOT").unwrap_or_else(|_| {
             "/home/ltouati/projects/haiku/haiku-nvmm/generated.x86_64/cross-tools-x86_64/sysroot"
                 .to_string()

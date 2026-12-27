@@ -166,24 +166,27 @@ mod sys {
         if path.is_null() || user_data.is_null() {
             return 0;
         }
-        // SAFETY: `user_data` points to `CollectCtx` on the caller stack for the
-        // duration of the synchronous `renku_bfs_query_paths` call.
-        let ctx = unsafe { &mut *(user_data as *mut CollectCtx<'_>) };
-        if ctx.cancel.load(Ordering::Relaxed) || ctx.out.len() >= ctx.limit {
-            return 0;
-        }
-        // SAFETY: `path` is a valid NUL-terminated C string from `BPath::Path()`.
-        let s = unsafe { CStr::from_ptr(path) }.to_string_lossy();
-        ctx.out.push(PathBuf::from(s.into_owned()));
-        if ctx.out.len() >= ctx.limit || ctx.cancel.load(Ordering::Relaxed) {
-            0
-        } else {
-            1
-        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: `user_data` points to `CollectCtx` on the caller stack for the
+            // duration of the synchronous `renku_bfs_query_paths` call.
+            let ctx = unsafe { &mut *(user_data as *mut CollectCtx<'_>) };
+            if ctx.cancel.load(Ordering::Acquire) || ctx.out.len() >= ctx.limit {
+                return 0;
+            }
+            // SAFETY: `path` is a valid NUL-terminated C string from `BPath::Path()`.
+            let s = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+            ctx.out.push(PathBuf::from(s.into_owned()));
+            if ctx.out.len() >= ctx.limit || ctx.cancel.load(Ordering::Acquire) {
+                0
+            } else {
+                1
+            }
+        }))
+        .unwrap_or(0)
     }
 
     pub fn query_native(predicate: &str, max_hits: usize, cancel: &AtomicBool) -> Vec<PathBuf> {
-        if max_hits == 0 || cancel.load(Ordering::Relaxed) {
+        if max_hits == 0 || cancel.load(Ordering::Acquire) {
             return Vec::new();
         }
         let Ok(c_pred) = CString::new(predicate) else {
@@ -211,7 +214,7 @@ mod sys {
 /// Runs a bounded, cancellable native BFS `BQuery` across all mounted queryable
 /// RenkuOS volumes. Returns empty on non-Haiku hosts.
 pub fn query_bfs_paths(predicate: &str, max_hits: usize, cancel: &AtomicBool) -> Vec<PathBuf> {
-    if cancel.load(Ordering::Relaxed) || max_hits == 0 {
+    if cancel.load(Ordering::Acquire) || max_hits == 0 {
         return Vec::new();
     }
     #[cfg(target_os = "haiku")]
@@ -232,7 +235,8 @@ pub fn read_bfs_attr_string(path: &Path, attr_name: &str) -> Option<String> {
     {
         use std::ffi::CString;
         use std::os::raw::c_char;
-        let c_path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
         let c_attr = CString::new(attr_name).ok()?;
         let mut buf = [0u8; 256];
         // SAFETY: `c_path`, `c_attr`, and `buf` are valid for the duration of the call.

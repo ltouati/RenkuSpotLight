@@ -5,10 +5,12 @@
 //! Supports RenkuOS `.catkeys` files, `LC_ALL`/`LANG` locale detection, and
 //! built-in catalogs so zero user-facing strings are hardcoded.
 
+use renku_kit::{read_bounded_file_nofollow, safe_locale_code, user_home_dir};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::PathBuf;
 
 pub const APP_SIGNATURE: &str = "application/x-vnd.RenkuOS-Spotlight";
+const MAX_CATKEYS_BYTES: usize = 256 * 1024;
 
 const CATKEYS_FR: &str = include_str!("../data/catalogs/fr.catkeys");
 const CATKEYS_DE: &str = include_str!("../data/catalogs/de.catkeys");
@@ -31,27 +33,9 @@ impl Catalog {
     }
 
     pub fn for_locale(locale: &str) -> Self {
-        let lang = locale
-            .split(['_', '-', '.'])
-            .next()
-            .unwrap_or("en")
-            .to_ascii_lowercase();
+        let lang = safe_locale_code(locale);
 
-        // Check standard RenkuOS/Haiku catalog install directories first.
-        let external_paths = [
-            format!("/boot/system/data/locale/catalogs/{}/{}.catkeys", APP_SIGNATURE, lang),
-            format!(
-                "/boot/home/config/non-packaged/data/locale/catalogs/{}/{}.catkeys",
-                APP_SIGNATURE, lang
-            ),
-        ];
-        for path in &external_paths {
-            if let Ok(content) = std::fs::read_to_string(Path::new(path)) {
-                return Self::from_catkeys(&content);
-            }
-        }
-
-        match lang.as_str() {
+        let mut catalog = match lang.as_str() {
             "fr" => Self::from_catkeys(CATKEYS_FR),
             "de" => Self::from_catkeys(CATKEYS_DE),
             "es" => Self::from_catkeys(CATKEYS_ES),
@@ -59,14 +43,40 @@ impl Catalog {
             _ => Self {
                 strings: HashMap::new(),
             },
+        };
+
+        // Overlay standard RenkuOS/Haiku catalog install directories onto the
+        // embedded base so partial user overrides never lose built-in keys.
+        let home = user_home_dir("/boot/home");
+        let external_paths = [
+            PathBuf::from(format!(
+                "/boot/system/data/locale/catalogs/{APP_SIGNATURE}/{lang}.catkeys"
+            )),
+            home.join(format!(
+                "config/non-packaged/data/locale/catalogs/{APP_SIGNATURE}/{lang}.catkeys"
+            )),
+        ];
+        for path in &external_paths {
+            if let Ok(content) = read_bounded_file_nofollow(path, MAX_CATKEYS_BYTES) {
+                catalog.merge_catkeys(&content);
+            }
         }
+
+        catalog
     }
 
     /// Parse standard Haiku/RenkuOS tab-separated `.catkeys` format:
     /// Header: `1\t<Language>\t<Signature>\t<Fingerprint>`
     /// Entry:  `<source>\t<context>\t<comment>\t<translated>`
     pub fn from_catkeys(content: &str) -> Self {
-        let mut strings = HashMap::new();
+        let mut catalog = Self {
+            strings: HashMap::new(),
+        };
+        catalog.merge_catkeys(content);
+        catalog
+    }
+
+    pub fn merge_catkeys(&mut self, content: &str) {
         for (idx, line) in content.lines().enumerate() {
             if idx == 0 || line.trim().is_empty() || line.starts_with('#') {
                 continue;
@@ -76,11 +86,10 @@ impl Catalog {
                 let key = unescape_catkeys(cols[0]);
                 let val = unescape_catkeys(cols[3]);
                 if !key.is_empty() && !val.is_empty() {
-                    strings.insert(key, val);
+                    self.strings.insert(key, val);
                 }
             }
         }
-        Self { strings }
     }
 
     pub fn tr<'a>(&'a self, key: &'a str) -> &'a str {
@@ -108,6 +117,21 @@ mod tests {
 
         let unknown = Catalog::for_locale("xx_XX");
         assert_eq!(unknown.tr("CALCULATOR"), "CALCULATOR");
+
+        // Path traversal locale strings must sanitize safely to English fallback.
+        let traversal = Catalog::for_locale("../../etc/passwd");
+        assert_eq!(traversal.tr("CALCULATOR"), "CALCULATOR");
+    }
+
+    #[test]
+    fn merges_partial_override_without_losing_base_translations() {
+        let mut fr = Catalog::for_locale("fr_FR.UTF-8");
+        fr.merge_catkeys("1\tFrench\tsig\t0\nCALCULATOR\tSpotlight\t\tCALC_CUSTOM\n");
+        assert_eq!(fr.tr("CALCULATOR"), "CALC_CUSTOM");
+        assert_eq!(
+            fr.tr("Toggle Light / Dark Mode"),
+            "Basculer mode clair / sombre"
+        );
     }
 
     #[test]

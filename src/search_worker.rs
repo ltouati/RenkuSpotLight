@@ -10,6 +10,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+const MAX_SEARCH_CMD_CAP: usize = 16;
+const MAX_SEARCH_OUT_CAP: usize = 8;
 
 #[derive(Debug)]
 pub struct SearchResponse<Res> {
@@ -29,8 +33,9 @@ enum WorkerCmd<Req> {
 }
 
 pub struct AsyncSearchWorker<Req: Send + 'static> {
-    cmd_tx: Option<mpsc::Sender<WorkerCmd<Req>>>,
+    cmd_tx: Option<mpsc::SyncSender<WorkerCmd<Req>>>,
     active_cancel: Option<Arc<AtomicBool>>,
+    shutdown: Arc<AtomicBool>,
     generation: u64,
     worker: Option<JoinHandle<()>>,
 }
@@ -41,10 +46,12 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
         Res: Send + 'static,
         F: FnMut(Req, &AtomicBool) -> Res + Send + 'static,
     {
-        let (out_tx, out_rx) = async_channel::unbounded();
-        let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd<Req>>();
+        let (out_tx, out_rx) = async_channel::bounded(MAX_SEARCH_OUT_CAP);
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<WorkerCmd<Req>>(MAX_SEARCH_CMD_CAP);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_bg = Arc::clone(&shutdown);
 
-        let worker = thread::Builder::new()
+        let worker = match thread::Builder::new()
             .name("spotlight-search-worker".to_string())
             .spawn(move || {
                 let mut pending: Option<PendingJob<Req>> = None;
@@ -64,6 +71,9 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
                     };
 
                 loop {
+                    if shutdown_bg.load(Ordering::Acquire) {
+                        return;
+                    }
                     if pending.is_none() {
                         match cmd_rx.recv() {
                             Ok(cmd) => apply_cmd(cmd, &mut pending),
@@ -83,24 +93,45 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
                         continue;
                     };
 
-                    if job.cancel.load(Ordering::Acquire) {
+                    if job.cancel.load(Ordering::Acquire) || shutdown_bg.load(Ordering::Acquire) {
                         continue;
                     }
                     let payload = executor(job.request, &job.cancel);
-                    if !job.cancel.load(Ordering::Acquire) {
-                        let _ = out_tx.send_blocking(SearchResponse {
+                    if !job.cancel.load(Ordering::Acquire) && !shutdown_bg.load(Ordering::Acquire) {
+                        let mut msg = SearchResponse {
                             generation: job.generation,
                             payload,
-                        });
+                        };
+                        for _ in 0..25 {
+                            match out_tx.try_send(msg) {
+                                Ok(()) => break,
+                                Err(async_channel::TrySendError::Full(returned)) => {
+                                    if job.cancel.load(Ordering::Acquire)
+                                        || shutdown_bg.load(Ordering::Acquire)
+                                    {
+                                        break;
+                                    }
+                                    msg = returned;
+                                    thread::sleep(Duration::from_millis(2));
+                                }
+                                Err(async_channel::TrySendError::Closed(_)) => return,
+                            }
+                        }
                     }
                 }
-            })
-            .ok();
+            }) {
+            Ok(h) => Some(h),
+            Err(err) => {
+                eprintln!("[renku-spotlight] failed to spawn search worker: {err}");
+                None
+            }
+        };
 
         (
             Self {
                 cmd_tx: Some(cmd_tx),
                 active_cancel: None,
+                shutdown,
                 generation: 0,
                 worker,
             },
@@ -138,13 +169,14 @@ impl<Req: Send + 'static> AsyncSearchWorker<Req> {
             active.store(true, Ordering::Release);
         }
         if let Some(tx) = self.cmd_tx.as_ref() {
-            let _ = tx.send(WorkerCmd::Cancel);
+            let _ = tx.try_send(WorkerCmd::Cancel);
         }
     }
 }
 
 impl<Req: Send + 'static> Drop for AsyncSearchWorker<Req> {
     fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
         if let Some(active) = self.active_cancel.take() {
             active.store(true, Ordering::Release);
         }

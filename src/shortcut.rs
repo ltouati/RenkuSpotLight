@@ -36,12 +36,17 @@ pub fn resolve_install_binary_path(exe_override: Option<&Path>) -> String {
 }
 
 pub fn install_global_shortcut(binary_path: &str) -> Result<String, String> {
+    let settings_path =
+        renku_kit::user_home_dir("/boot/home").join("config/settings/shortcuts_settings");
     #[cfg(target_os = "haiku")]
     {
         use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
         let c_settings =
-            CString::new(DEFAULT_SHORTCUTS_PATH).map_err(|_| "invalid settings path")?;
+            CString::new(settings_path.as_os_str().as_bytes()).map_err(|_| "invalid settings path")?;
         let c_cmd = CString::new(binary_path).map_err(|_| "invalid binary path")?;
+        // SAFETY: `c_settings` and `c_cmd` are valid NUL-terminated C strings
+        // that remain alive for the entire synchronous C++ shim call.
         let rc = unsafe {
             renku_install_global_shortcut(
                 c_settings.as_ptr(),
@@ -54,17 +59,25 @@ pub fn install_global_shortcut(binary_path: &str) -> Result<String, String> {
         if rc == 0 {
             Ok(format!(
                 "Installed Alt+Space -> {} in {}",
-                binary_path, DEFAULT_SHORTCUTS_PATH
+                binary_path,
+                settings_path.display()
             ))
         } else {
-            Err(format!("Failed to write {} (code {})", DEFAULT_SHORTCUTS_PATH, rc))
+            Err(format!(
+                "Failed to write {} (code {})",
+                settings_path.display(),
+                rc
+            ))
         }
     }
     #[cfg(not(target_os = "haiku"))]
     {
         Ok(format!(
             "Dry-run (non-RenkuOS host): would bind Alt+Space (key={}, mod={:#x}) -> {} in {}",
-            HAIKU_KEY_SPACE, HAIKU_MOD_COMMAND, binary_path, DEFAULT_SHORTCUTS_PATH
+            HAIKU_KEY_SPACE,
+            HAIKU_MOD_COMMAND,
+            binary_path,
+            settings_path.display()
         ))
     }
 }

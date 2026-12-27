@@ -27,6 +27,10 @@
 //! }
 //! ```
 
+#![forbid(unsafe_code)]
+
+use std::fmt::Write;
+
 #[derive(Debug, Clone)]
 pub struct CapabilityItem {
     pub title: String,
@@ -92,33 +96,39 @@ impl CapabilityItem {
     }
 
     pub fn to_json_line(&self) -> String {
-        let mut out = String::from("{");
-        out.push_str(&format!("\"title\":{},", json_str(&self.title)));
-        out.push_str(&format!("\"subtitle\":{},", json_str(&self.subtitle)));
-        out.push_str(&format!("\"score\":{},", self.score));
-        out.push_str("\"badges\":[");
+        let mut out = String::with_capacity(
+            self.title.len() + self.subtitle.len() + 96,
+        );
+        out.push_str("{\"title\":");
+        push_json_str(&mut out, &self.title);
+        out.push_str(",\"subtitle\":");
+        push_json_str(&mut out, &self.subtitle);
+        let _ = write!(out, ",\"score\":{},\"badges\":[", self.score);
         for (i, b) in self.badges.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(&json_str(b));
+            push_json_str(&mut out, b);
         }
         out.push_str("],\"detail_lines\":[");
         for (i, l) in self.detail_lines.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(&json_str(l));
+            push_json_str(&mut out, l);
         }
         out.push(']');
         if let Some(ref p) = self.open_path {
-            out.push_str(&format!(",\"open_path\":{}", json_str(p)));
+            out.push_str(",\"open_path\":");
+            push_json_str(&mut out, p);
         }
         if let Some(ref c) = self.copy_value {
-            out.push_str(&format!(",\"copy_value\":{}", json_str(c)));
+            out.push_str(",\"copy_value\":");
+            push_json_str(&mut out, c);
         }
         if let Some(ref act) = self.execute_action {
-            out.push_str(&format!(",\"execute_action\":{}", json_str(act)));
+            out.push_str(",\"execute_action\":");
+            push_json_str(&mut out, act);
         }
         out.push('}');
         out
@@ -183,8 +193,7 @@ pub fn run_plugin<P: CapabilityPlugin>(plugin: P) {
     }
 }
 
-fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -193,12 +202,13 @@ fn json_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push(' '),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }
     out.push('"');
-    out
 }
 
 #[cfg(test)]
@@ -253,5 +263,13 @@ mod tests {
         .unwrap();
         assert_eq!(hits.len(), 1);
         assert!(hits[0].contains("\"execute_action\":\"say-hi\""));
+    }
+
+    #[test]
+    fn escapes_rfc8259_control_chars_without_data_loss() {
+        let item = CapabilityItem::copy("a\x00b\x07c\x1fd", "sub\"\\line\nnext", "val");
+        let json = item.to_json_line();
+        assert!(json.contains("\"title\":\"a\\u0000b\\u0007c\\u001fd\""));
+        assert!(json.contains("\"subtitle\":\"sub\\\"\\\\line\\nnext\""));
     }
 }

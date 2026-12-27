@@ -40,7 +40,7 @@ pub struct FrecencyStore {
 
 impl FrecencyStore {
     pub fn default_path() -> PathBuf {
-        PathBuf::from("/boot/home/config/settings/RenkuSpotLight/frecency.conf")
+        renku_kit::user_home_dir("/boot/home").join("config/settings/RenkuSpotLight/frecency.conf")
     }
 
     pub fn load_default() -> Self {
