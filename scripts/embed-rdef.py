@@ -11,6 +11,7 @@ Produces byte-for-byte compatible Haiku ELF64 resources (`BEOS:APP_SIG`,
 
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import stat
@@ -156,9 +157,286 @@ def strip_comments(text: str) -> str:
     return "".join(out)
 
 
+def _bmessage_hash_name(name: bytes) -> int:
+    h = 0
+    for b in name:
+        h = (((h << 7) & 0xFFFFFFFF) ^ (h >> 24)) ^ b
+    h ^= (h << 12) & 0xFFFFFFFF
+    return h
+
+
+def _serialize_file_types_bmessage(mime_types: list[str]) -> bytes:
+    """Serialize a Haiku HMF1 flattened BMessage containing `"types"` CSTR entries."""
+    field_name = b"types\x00"
+    payload = bytearray(field_name)
+    values_size = 0
+    for mt in mime_types:
+        enc = mt.encode("utf-8") + b"\x00"
+        payload.extend(struct.pack("<I", len(enc)))
+        payload.extend(enc)
+        values_size += 4 + len(enc)
+
+    hash_table_size = 5
+    slot = _bmessage_hash_name(b"types") % hash_table_size
+    hash_slots = [-1] * hash_table_size
+    hash_slots[slot] = 0
+
+    header = struct.pack(
+        "<4sII6iIII",
+        b"HMF1",
+        0,  # what
+        1,  # MESSAGE_FLAG_VALID
+        -1, -1, -1, -1, -1, -1,
+        len(payload),
+        1,  # field_count
+        hash_table_size,
+    )
+    hash_table = struct.pack(f"<{hash_table_size}i", *hash_slots)
+    field_hdr = struct.pack(
+        "<HH4sIIIi",
+        1,  # FIELD_FLAG_VALID
+        len(field_name),
+        b"RTSC",  # 'CSTR' little-endian
+        len(mime_types),
+        values_size,
+        0,  # offset in data buffer
+        -1,  # next_field
+    )
+    return header + hash_table + field_hdr + bytes(payload)
+
+
+def _hvif_read_coord(buf: bytes, pos: int) -> int:
+    if pos >= len(buf):
+        raise ValueError("HVIF truncated inside coordinate")
+    b = buf[pos]
+    pos += 1
+    if b & 0x80:
+        if pos >= len(buf):
+            raise ValueError("HVIF truncated inside 15-bit coordinate")
+        pos += 1
+    return pos
+
+
+def validate_hvif(data: bytes) -> None:
+    """Validate Haiku HVIF binary icon data against FlatIconImporter.cpp format."""
+    if len(data) < 7 or data[:4] != b"ncif":
+        raise ValueError(f"invalid HVIF magic: {data[:4]!r} (expected b'ncif')")
+    pos = 4
+    n = len(data)
+
+    # 1. Styles section
+    style_count = data[pos]
+    pos += 1
+    for si in range(style_count):
+        if pos >= n:
+            raise ValueError(f"HVIF truncated at style {si}")
+        st = data[pos]
+        pos += 1
+        if st == 1:  # STYLE_TYPE_SOLID_COLOR (RGBA)
+            pos += 4
+        elif st == 3:  # STYLE_TYPE_SOLID_COLOR_NO_ALPHA (RGB)
+            pos += 3
+        elif st == 4:  # STYLE_TYPE_SOLID_GRAY (GA)
+            pos += 2
+        elif st == 5:  # STYLE_TYPE_SOLID_GRAY_NO_ALPHA (G)
+            pos += 1
+        elif st == 2:  # STYLE_TYPE_GRADIENT
+            if pos + 3 > n:
+                raise ValueError(f"HVIF truncated in gradient header {si}")
+            _gtype, gflags, stops = data[pos], data[pos + 1], data[pos + 2]
+            pos += 3
+            if gflags & (1 << 1):  # GRADIENT_FLAG_TRANSFORM (6 * float24)
+                pos += 18
+            alpha = not (gflags & (1 << 2))
+            gray = bool(gflags & (1 << 4))
+            per_stop = 1 + (2 if (alpha and gray) else 4 if alpha else 1 if gray else 3)
+            pos += stops * per_stop
+        else:
+            if pos + 2 > n:
+                raise ValueError(f"HVIF truncated in unknown style tag {st}")
+            tag_len = data[pos] | (data[pos + 1] << 8)
+            pos += 2 + tag_len
+        if pos > n:
+            raise ValueError(f"HVIF style {si} overran buffer ({pos} > {n})")
+
+    # 2. Paths section
+    if pos >= n:
+        raise ValueError("HVIF truncated before path count")
+    path_count = data[pos]
+    pos += 1
+    for pi in range(path_count):
+        if pos + 2 > n:
+            raise ValueError(f"HVIF truncated at path {pi}")
+        pflags, pcount = data[pos], data[pos + 1]
+        pos += 2
+        if pflags & (1 << 3):  # PATH_FLAG_NO_CURVES (2 coords per point)
+            for _ in range(pcount):
+                pos = _hvif_read_coord(data, pos)
+                pos = _hvif_read_coord(data, pos)
+        elif pflags & (1 << 2):  # PATH_FLAG_USES_COMMANDS
+            cmd_bytes = (pcount + 3) // 4
+            if pos + cmd_bytes > n:
+                raise ValueError(f"HVIF truncated in path {pi} command stream")
+            cmds_raw = data[pos : pos + cmd_bytes]
+            pos += cmd_bytes
+            for k in range(pcount):
+                cmd = (cmds_raw[k // 4] >> (2 * (k % 4))) & 0x3
+                if cmd in (0, 1):
+                    pos = _hvif_read_coord(data, pos)
+                elif cmd == 2:
+                    pos = _hvif_read_coord(data, pos)
+                    pos = _hvif_read_coord(data, pos)
+                else:
+                    for _ in range(6):
+                        pos = _hvif_read_coord(data, pos)
+        else:  # Curves (6 coords per point: point, pointIn, pointOut)
+            for _ in range(pcount):
+                for _ in range(6):
+                    pos = _hvif_read_coord(data, pos)
+        if pos > n:
+            raise ValueError(f"HVIF path {pi} overran buffer ({pos} > {n})")
+
+    # 3. Shapes section
+    if pos >= n:
+        raise ValueError("HVIF truncated before shape count")
+    shape_count = data[pos]
+    pos += 1
+    for shi in range(shape_count):
+        if pos + 3 > n:
+            raise ValueError(f"HVIF truncated at shape {shi}")
+        stype, sidx, pcnt = data[pos], data[pos + 1], data[pos + 2]
+        pos += 3
+        if stype != 10:  # SHAPE_TYPE_PATH_SOURCE
+            raise ValueError(f"HVIF unsupported shape type {stype} at shape {shi}")
+        if sidx >= style_count:
+            raise ValueError(f"HVIF shape {shi} references invalid style {sidx} >= {style_count}")
+        if pos + pcnt > n:
+            raise ValueError(f"HVIF truncated in shape {shi} path list")
+        for k in range(pcnt):
+            if data[pos + k] >= path_count:
+                raise ValueError(f"HVIF shape {shi} references invalid path {data[pos + k]}")
+        pos += pcnt
+        if pos >= n:
+            raise ValueError(f"HVIF truncated before shape {shi} flags")
+        sflags = data[pos]
+        pos += 1
+        if sflags & (1 << 1):  # SHAPE_FLAG_TRANSFORM (6 * float24)
+            pos += 18
+        elif sflags & (1 << 5):  # SHAPE_FLAG_TRANSLATION (2 coords)
+            pos = _hvif_read_coord(data, pos)
+            pos = _hvif_read_coord(data, pos)
+        if sflags & (1 << 3):  # SHAPE_FLAG_LOD_SCALE
+            pos += 2
+        if sflags & (1 << 4):  # SHAPE_FLAG_HAS_TRANSFORMERS
+            if pos >= n:
+                raise ValueError(f"HVIF truncated before transformer count at shape {shi}")
+            tcnt = data[pos]
+            pos += 1
+            for _ in range(tcnt):
+                if pos >= n:
+                    raise ValueError(f"HVIF truncated in transformer at shape {shi}")
+                tt = data[pos]
+                pos += 1
+                if tt == 20:  # TRANSFORMER_TYPE_AFFINE (6 * 32-bit float)
+                    pos += 24
+                elif tt == 21:  # TRANSFORMER_TYPE_CONTOUR
+                    pos += 3
+                elif tt == 22:  # TRANSFORMER_TYPE_PERSPECTIVE (9 * float24)
+                    pos += 27
+                elif tt == 23:  # TRANSFORMER_TYPE_STROKE
+                    pos += 3
+                else:
+                    if pos + 2 > n:
+                        raise ValueError(f"HVIF truncated in unknown transformer {tt}")
+                    tlen = data[pos] | (data[pos + 1] << 8)
+                    pos += 2 + tlen
+        if pos > n:
+            raise ValueError(f"HVIF shape {shi} overran buffer ({pos} > {n})")
+
+    if pos != n:
+        raise ValueError(f"HVIF has {n - pos} trailing bytes after shapes ({pos}/{n})")
+
+
+def _load_haiku_attr_lib():
+    """Load libroot_build.so (Linux cross-tools/CI) or libroot.so (Haiku) for fs_write_attr."""
+    candidates = [
+        "libroot_build.so",
+        "/lib/x86_64-linux-gnu/libroot_build.so",
+        "/usr/lib/libroot_build.so",
+        "libroot.so",
+    ]
+    for cand in candidates:
+        try:
+            lib = ctypes.CDLL(cand)
+            fn = lib.fs_write_attr
+            fn.argtypes = [
+                ctypes.c_int,
+                ctypes.c_char_p,
+                ctypes.c_uint32,
+                ctypes.c_int64,
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+            ]
+            fn.restype = ctypes.c_ssize_t
+            return fn
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+def write_bfs_attributes(
+    elf_path: Path,
+    items: list[tuple[int, int, str, bytes]],
+    *,
+    require: bool = False,
+) -> bool:
+    """Write Haiku BFS extended attributes (BEOS:TYPE, BEOS:ICON, BEOS:APP_SIG, etc.)
+    onto `elf_path` via libroot_build.so / libroot.so so Tracker and Deskbar display
+    the app icon when packaged into an .hpkg archive."""
+    fs_write_attr = _load_haiku_attr_lib()
+    if fs_write_attr is None:
+        if require:
+            raise ValueError(
+                "libroot_build.so (or libroot.so) not found; cannot write BFS attributes "
+                "(set LD_LIBRARY_PATH to Haiku host libs directory)"
+            )
+        return False
+
+    attrs: list[tuple[str, int, bytes]] = [
+        ("BEOS:TYPE", fourcc("MIMS"), b"application/x-vnd.Be-elfexecutable\x00"),
+    ]
+    for rtype, _rid, rname, rdata in items:
+        if rname:
+            attrs.append((rname, rtype, rdata))
+
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(elf_path, flags)
+    except OSError as exc:
+        raise ValueError(f"cannot open {elf_path} to write BFS attributes: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing to write BFS attributes on non-regular file: {elf_path}")
+        for name, type_code, data in attrs:
+            wrote = fs_write_attr(fd, name.encode("utf-8"), type_code, 0, data, len(data))
+            if wrote != len(data):
+                raise ValueError(
+                    f"fs_write_attr({name!r}) failed on {elf_path}: returned {wrote} != {len(data)}"
+                )
+    finally:
+        os.close(fd)
+    return True
+
+
 def parse_rdef(text: str) -> list[tuple[int, int, str, bytes]]:
     """Parses supported Haiku .rdef resources into (type_code, id, name, data)."""
     clean = strip_comments(text)
+    supported_kinds = {"app_signature", "app_flags", "app_version", "file_types", "vector_icon"}
+    for m in re.finditer(r"\bresource\s+([A-Za-z_][A-Za-z0-9_]*)\b", clean):
+        kind = m.group(1)
+        if kind not in supported_kinds:
+            raise ValueError(f"unsupported resource kind in .rdef: {kind!r}")
     items: list[tuple[int, int, str, bytes]] = []
 
     sig_match = re.search(rf"\bresource\s+app_signature\s+{_QUOTED_STR_RE}\s*;", clean)
@@ -227,6 +505,16 @@ def parse_rdef(text: str) -> list[tuple[int, int, str, bytes]]:
         )
         items.append((fourcc("APPV"), 1, "BEOS:APP_VERSION", ver_bytes))
 
+    ft_match = re.search(r"\bresource\s+file_types\s+message\s*\{([^}]*)\}\s*;", clean, re.S)
+    if ft_match:
+        types_list = [
+            _unescape_rdef_string(m.group(1))
+            for m in re.finditer(rf'"types"\s*=\s*{_QUOTED_STR_RE}', ft_match.group(1))
+        ]
+        if not types_list or any(not t or "\x00" in t for t in types_list):
+            raise ValueError("empty or malformed file_types message in .rdef")
+        items.append((fourcc("MSGG"), 1, "BEOS:FILE_TYPES", _serialize_file_types_bmessage(types_list)))
+
     icon_match = re.search(r"\bresource\s+vector_icon\s*\{([^}]*)\}\s*;", clean, re.S)
     if icon_match:
         hex_chunks = re.findall(r'\$"([0-9A-Fa-f\s]+)"', icon_match.group(1))
@@ -235,7 +523,9 @@ def parse_rdef(text: str) -> list[tuple[int, int, str, bytes]]:
         hex_str = "".join(re.sub(r"\s+", "", c) for c in hex_chunks)
         if not hex_str:
             raise ValueError("empty vector_icon payload in .rdef")
-        items.append((fourcc("VICN"), 101, "BEOS:ICON", bytes.fromhex(hex_str)))
+        icon_bytes = bytes.fromhex(hex_str)
+        validate_hvif(icon_bytes)
+        items.append((fourcc("VICN"), 101, "BEOS:ICON", icon_bytes))
 
     if not items:
         raise ValueError("no supported resources found in .rdef")
@@ -484,7 +774,9 @@ def extract_elf64_resources(elf: bytes) -> dict[tuple[int, int, str], bytes]:
     return out
 
 
-def embed_rdef_into_elf64(elf_path: Path, rdef_path: Path) -> None:
+def embed_rdef_into_elf64(
+    elf_path: Path, rdef_path: Path, *, require_bfs_attrs: bool = False
+) -> None:
     elf, mode = _read_regular_file(elf_path, MAX_ELF_BYTES)
     rdef_raw, _ = _read_regular_file(rdef_path, MAX_RDEF_BYTES)
     base = elf64_resource_offset(elf)
@@ -521,6 +813,9 @@ def embed_rdef_into_elf64(elf_path: Path, rdef_path: Path) -> None:
             except OSError:
                 pass
 
+    # Write BFS extended attributes AFTER atomic replace so inode/xattr mapping stays intact.
+    write_bfs_attributes(elf_path, items, require=require_bfs_attrs)
+
 
 def verify_elf64_resources(
     elf_path: Path, expected_sig: str, rdef_path: Path | None = None
@@ -535,6 +830,9 @@ def verify_elf64_resources(
         raise ValueError(
             f"{elf_path}: BEOS:APP_SIG mismatch (got {actual!r}, expected {expected_sig!r})"
         )
+    icon_key = (fourcc("VICN"), 101, "BEOS:ICON")
+    if icon_key in resources:
+        validate_hvif(resources[icon_key])
     if rdef_path is not None:
         rdef_raw, _ = _read_regular_file(rdef_path, MAX_RDEF_BYTES)
         expected_items = parse_rdef(rdef_raw.decode("utf-8"))
@@ -573,17 +871,19 @@ def _make_minimal_elf(size: int = 64) -> bytearray:
 
 
 def run_self_test() -> None:
-    sample_rdef = """
+    # Minimal valid HVIF: 1 solid RGB style (#1E64DC), 1 closed no-curves triangle (flags=0x0A), 1 shape
+    valid_hvif_hex = "6E63696601031E64DC010A03282848283848010A00010000"
+    sample_rdef = f"""
     // Line comment with "quote"
     /* Block comment */
     resource app_signature "application/x-vnd.RenkuOS-Test";
     resource app_flags B_MULTIPLE_LAUNCH | B_BACKGROUND_APP;
-    resource app_version {
+    resource app_version {{
         major = 1, middle = 2, minor = 3,
         variety = B_APPV_FINAL, internal = 4,
         short_info = "Short \\"Name\\"", long_info = "Long info"
-    };
-    resource vector_icon { $"6E63696600010203" };
+    }};
+    resource vector_icon {{ $"{valid_hvif_hex}" }};
     """
     items = parse_rdef(sample_rdef)
     _require(len(items) == 4, "expected 4 parsed resources")
@@ -604,9 +904,14 @@ def run_self_test() -> None:
     _require(len(ver) == 340, "BEOS:APP_VERSION must be 340 bytes")
     _require(ver[20:32] == b'Short "Name"', "unescaped short_info mismatch")
     _require(
-        extracted[(fourcc("VICN"), 101, "BEOS:ICON")] == bytes.fromhex("6E63696600010203"),
+        extracted[(fourcc("VICN"), 101, "BEOS:ICON")] == bytes.fromhex(valid_hvif_hex),
         "BEOS:ICON mismatch",
     )
+
+    # 1b. HVIF validator rejects malformed pathFlags (0x03 missing PATH_FLAG_NO_CURVES 0x08)
+    bad_hvif = bytes.fromhex("6E63696601031E64DC010303282848283848010A00010000")
+    _expect_value_error(lambda: validate_hvif(bad_hvif), "bad HVIF pathFlags 0x03")
+    _expect_value_error(lambda: validate_hvif(b"BAD!"), "bad HVIF magic")
 
     # 2. Checksum corruption detection
     corrupt = bytearray(combined)
@@ -662,6 +967,20 @@ def run_self_test() -> None:
             "symlink elf verify",
         )
 
+    # 5. file_types message (BEOS:FILE_TYPES) + unknown resource rejection
+    ft_rdef = (
+        'resource app_signature "application/x-vnd.RenkuOS-FT";\n'
+        'resource file_types message { "types" = "text/markdown", "types" = "text/plain" };\n'
+    )
+    ft_items = parse_rdef(ft_rdef)
+    _require(len(ft_items) == 2, "file_types must be parsed")
+    _require(ft_items[1][0] == fourcc("MSGG") and ft_items[1][2] == "BEOS:FILE_TYPES", "MSGG BEOS:FILE_TYPES")
+    _require(ft_items[1][3].startswith(b"HMF1") and b"text/markdown\x00" in ft_items[1][3], "HMF1 payload")
+    _expect_value_error(
+        lambda: parse_rdef('resource unknown_kind "bad";'),
+        "unsupported resource kind must fail closed",
+    )
+
     print("[OK] embed-rdef.py self-test passed")
 
 
@@ -674,6 +993,9 @@ def main(argv: list[str]) -> int:
             rdef = Path(argv[4]) if len(argv) == 5 else None
             verify_elf64_resources(Path(argv[2]), argv[3], rdef)
             return 0
+        if len(argv) == 4 and argv[1] == "--require-bfs-attrs":
+            embed_rdef_into_elf64(Path(argv[2]), Path(argv[3]), require_bfs_attrs=True)
+            return 0
         if len(argv) == 3:
             embed_rdef_into_elf64(Path(argv[1]), Path(argv[2]))
             return 0
@@ -683,7 +1005,7 @@ def main(argv: list[str]) -> int:
 
     sys.stderr.write(
         "Usage:\n"
-        "  embed-rdef.py <elf64-binary> <file.rdef>\n"
+        "  embed-rdef.py [--require-bfs-attrs] <elf64-binary> <file.rdef>\n"
         "  embed-rdef.py --verify <elf64-binary> <expected-app-sig> [<file.rdef>]\n"
         "  embed-rdef.py --self-test\n"
     )

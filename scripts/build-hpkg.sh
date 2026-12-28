@@ -113,7 +113,7 @@ embed_rdef() {
     rm -f "$rsrc_tmp"
     backend="rc+xres"
   else
-    python3 "$ROOT_DIR/scripts/embed-rdef.py" "$target_bin" "$rdef_file"
+    python3 "$ROOT_DIR/scripts/embed-rdef.py" --require-bfs-attrs "$target_bin" "$rdef_file"
     backend="embed-rdef.py"
   fi
   python3 "$ROOT_DIR/scripts/embed-rdef.py" --verify "$target_bin" "$expected_sig" "$rdef_file"
@@ -147,6 +147,13 @@ sed "s/@VERSION@/$VERSION/g" "$ROOT_DIR/packaging/PackageInfo.in" > "$STAGE_DIR/
 HPKG_PATH="$OUT_DIR/renku_spotlight-${VERSION}-1-x86_64.hpkg"
 rm -f "$HPKG_PATH"
 "$PACKAGE_TOOL" create -C "$STAGE_DIR" "$HPKG_PATH"
+PKG_ATTRS="$("$PACKAGE_TOOL" list -a "$HPKG_PATH")"
+for req_attr in "<BEOS:ICON" "<BEOS:APP_SIG" "<BEOS:TYPE"; do
+  if ! grep -Fq "$req_attr" <<<"$PKG_ATTRS"; then
+    echo "Error: $HPKG_PATH is missing required BFS attribute '$req_attr'!" >&2
+    exit 1
+  fi
+done
 
 PKG_PATHS="$("$PACKAGE_TOOL" list -p "$HPKG_PATH")"
 for required in \
