@@ -1228,7 +1228,7 @@ dependencies = [
 [[package]]
 name = "gpui-renku"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#341e281e3ae4246509c62b002db9053ed769dbdc"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#0332b3da5689240222f18028d0a43bb465e3e010"
 dependencies = [
  "anyhow",
  "blade-graphics",
@@ -2893,7 +2893,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "renku-kit"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#341e281e3ae4246509c62b002db9053ed769dbdc"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#0332b3da5689240222f18028d0a43bb465e3e010"
 dependencies = [
  "gpui",
  "image",
@@ -2905,7 +2905,7 @@ dependencies = [
 [[package]]
 name = "renku-quicklook"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/RenkuQuickLook?branch=main#45fc827f973db45e9bda2254c316f24c1826cc27"
+source = "git+https://github.com/ltouati/RenkuQuickLook?branch=main#7a208e7266594ff5d0bf069faf702edb038f05b8"
 dependencies = [
  "async-channel",
  "cc",
@@ -2944,7 +2944,7 @@ dependencies = [
 [[package]]
 name = "renku-window"
 version = "0.1.0"
-source = "git+https://github.com/ltouati/renku-gpui?branch=main#341e281e3ae4246509c62b002db9053ed769dbdc"
+source = "git+https://github.com/ltouati/renku-gpui?branch=main#0332b3da5689240222f18028d0a43bb465e3e010"
 dependencies = [
  "cc",
 ]
