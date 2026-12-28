@@ -156,6 +156,7 @@ renku_install_global_shortcut(const char* settings_path, const char* command,
 		const char* cmd = nullptr;
 		if (spec.FindString("command", &cmd) == B_OK && cmd != nullptr) {
 			if (std::strstr(cmd, "RenkuSpotLight") != nullptr
+				|| std::strstr(cmd, "/apps/Spotlight") != nullptr
 				|| std::strstr(cmd, "renku-spotlight") != nullptr) {
 				continue;
 			}

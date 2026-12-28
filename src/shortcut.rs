@@ -26,13 +26,13 @@ pub fn resolve_install_binary_path(exe_override: Option<&Path>) -> String {
     if let Some(p) = exe_override {
         return p.display().to_string();
     }
-    let packaged = Path::new("/boot/system/apps/RenkuSpotLight");
+    let packaged = Path::new("/boot/system/apps/Spotlight");
     if packaged.exists() {
         return packaged.display().to_string();
     }
     std::env::current_exe()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "/boot/system/apps/RenkuSpotLight".to_string())
+        .unwrap_or_else(|_| "/boot/system/apps/Spotlight".to_string())
 }
 
 pub fn install_global_shortcut(binary_path: &str) -> Result<String, String> {
@@ -89,7 +89,7 @@ mod tests {
     #[test]
     fn resolves_installed_hpkg_binary_path_or_current_exe() {
         let resolved =
-            resolve_install_binary_path(Some(Path::new("/boot/system/apps/RenkuSpotLight")));
-        assert_eq!(resolved, "/boot/system/apps/RenkuSpotLight");
+            resolve_install_binary_path(Some(Path::new("/boot/system/apps/Spotlight")));
+        assert_eq!(resolved, "/boot/system/apps/Spotlight");
     }
 }

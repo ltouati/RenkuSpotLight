@@ -634,7 +634,7 @@ impl SpotlightView {
         } else {
             std::env::current_exe()
                 .ok()
-                .and_then(|exe| exe.parent().map(|d| d.join("RenkuQuickLook")))
+                .and_then(|exe| exe.parent().map(|d| d.join("QuickLook")))
                 .filter(|p| p.exists())
         };
         if let Some(bin) = bin {

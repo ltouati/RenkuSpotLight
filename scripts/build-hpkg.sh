@@ -66,8 +66,8 @@ mkdir -p "$STAGE_DIR/data/licenses"
 mkdir -p "$STAGE_DIR/data/locale/catalogs/application/x-vnd.RenkuOS-Spotlight"
 mkdir -p "$OUT_DIR"
 
-cp "$BINARY" "$STAGE_DIR/apps/RenkuSpotLight"
-chmod 0755 "$STAGE_DIR/apps/RenkuSpotLight"
+cp "$BINARY" "$STAGE_DIR/apps/Spotlight"
+chmod 0755 "$STAGE_DIR/apps/Spotlight"
 cp "$PREFS_BINARY" "$STAGE_DIR/preferences/Spotlight"
 chmod 0755 "$STAGE_DIR/preferences/Spotlight"
 
@@ -120,15 +120,15 @@ embed_rdef() {
   echo "[OK] Embedded & verified $(basename "$target_bin") resources via ${backend} (${expected_sig})"
 }
 
-embed_rdef "$STAGE_DIR/apps/RenkuSpotLight" \
+embed_rdef "$STAGE_DIR/apps/Spotlight" \
   "$ROOT_DIR/packaging/RenkuSpotLight.rdef" \
   "application/x-vnd.RenkuOS-Spotlight"
 embed_rdef "$STAGE_DIR/preferences/Spotlight" \
   "$ROOT_DIR/packaging/SpotlightPrefs.rdef" \
   "application/x-vnd.RenkuOS-SpotlightPrefs"
 
-ln -sf "../apps/RenkuSpotLight" "$STAGE_DIR/bin/renku-spotlight"
-ln -sf "../../../../apps/RenkuSpotLight" "$STAGE_DIR/data/deskbar/menu/Applications/Spotlight"
+ln -sf "../apps/Spotlight" "$STAGE_DIR/bin/renku-spotlight"
+ln -sf "../../../../apps/Spotlight" "$STAGE_DIR/data/deskbar/menu/Applications/Spotlight"
 ln -sf "../../../../preferences/Spotlight" "$STAGE_DIR/data/deskbar/menu/Preferences/Spotlight"
 cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/data/licenses/MIT"
 
@@ -157,7 +157,7 @@ done
 
 PKG_PATHS="$("$PACKAGE_TOOL" list -p "$HPKG_PATH")"
 for required in \
-  "apps/RenkuSpotLight" \
+  "apps/Spotlight" \
   "preferences/Spotlight" \
   "bin/renku-spotlight" \
   "data/licenses/MIT" \

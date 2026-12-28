@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Installed path to the standalone `RenkuQuickLook` binary on RenkuOS.
-pub const QUICKLOOK_BINARY_PATH: &str = "/boot/system/apps/RenkuQuickLook";
+pub const QUICKLOOK_BINARY_PATH: &str = "/boot/system/apps/QuickLook";
 /// Typing debounce delay before launching background Quick Look decodes so
 /// rapid keystrokes never thrash heavy PDF/RAW decoders.
 pub const TYPING_DEBOUNCE_DELAY: Duration = Duration::from_millis(90);
