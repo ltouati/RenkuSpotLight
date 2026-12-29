@@ -147,7 +147,7 @@ jobs:
           path: |
             ~/.rustup
             ~/.cargo/bin
-          key: rustup-cross-x86_64-${{ hashFiles('rust-toolchain.toml') }}
+          key: rustup-cross-v2-x86_64-${{ hashFiles('rust-toolchain.toml') }}
 
       - name: Install pinned Rust nightly (verified rustup-init)
         if: steps.rustup-cache.outputs.cache-hit != 'true'
@@ -180,6 +180,7 @@ jobs:
         with:
           shared-key: renku-x86_64-cross
           cache-targets: true
+          cache-bin: false
 
       - name: Cross-compile RenkuSpotLight and Spotlight Preferences for RenkuOS x86_64
         env:
