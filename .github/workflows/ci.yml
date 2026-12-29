@@ -50,9 +50,12 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Run unit tests (Spotlight + SDK)
-        run: |
-          cargo test --locked --target x86_64-unknown-linux-gnu
-          (cd sdk/renku-spotlight-sdk && cargo test --target x86_64-unknown-linux-gnu)
+        uses: ltouati/renku-gpui/.github/actions/rust-test-summary@main
+        with:
+          title: Rust Tests (RenkuSpotLight + SDK)
+          command: |
+            cargo test --locked --target x86_64-unknown-linux-gnu
+            (cd sdk/renku-spotlight-sdk && cargo test --target x86_64-unknown-linux-gnu)
 
       - name: Run Clippy (-D warnings)
         run: |
@@ -246,6 +249,8 @@ jobs:
   qemu-e2e:
     name: QEMU E2E (RenkuOS renku-reverse-venus)
     needs: package-renku-x86_64
+    permissions:
+      contents: write
     uses: ltouati/renku-gpui/.github/workflows/qemu-e2e.yml@main
     with:
       hpkg_artifact: renku-spotlight-x86_64-hpkg
