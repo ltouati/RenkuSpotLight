@@ -21,6 +21,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_UNSTABLE_CHECKSUM_FRESHNESS: true
 
 jobs:
   test-and-lint:
@@ -32,6 +34,12 @@ jobs:
 
       - name: Install system fonts
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+
+      - name: Cache pinned nightly toolchain
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.rustup/toolchains/nightly-*
+          key: rustup-nightly-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
 
       - name: Install pinned nightly toolchain & clippy
         run: |
@@ -94,7 +102,6 @@ jobs:
 
   package-renku-x86_64:
     name: Cross-Build & Package RenkuOS x86_64 .hpkg
-    needs: test-and-lint
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -133,7 +140,17 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Cache cross-build Rust toolchain
+        id: rustup-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.rustup
+            ~/.cargo/bin
+          key: rustup-cross-x86_64-${{ hashFiles('rust-toolchain.toml') }}
+
       - name: Install pinned Rust nightly (verified rustup-init)
+        if: steps.rustup-cache.outputs.cache-hit != 'true'
         env:
           DEBIAN_FRONTEND: noninteractive
           RUSTUP_INIT_VERSION: "1.28.2"
@@ -153,19 +170,16 @@ jobs:
           printf '%s  %s\n' "${RUSTUP_INIT_SHA256}" "${TMP_RUSTUP}/rustup-init" | sha256sum -c -
           chmod 0755 "${TMP_RUSTUP}/rustup-init"
           "${TMP_RUSTUP}/rustup-init" -y --default-toolchain "${CHANNEL}" --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           "$HOME/.cargo/bin/rustup" component add rust-src
 
+      - name: Add Cargo bin to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Cache Cargo registry and cross target
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: renku-x86_64-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: |
-            renku-x86_64-cargo-
+          shared-key: renku-x86_64-cross
+          cache-targets: true
 
       - name: Cross-compile RenkuSpotLight and Spotlight Preferences for RenkuOS x86_64
         env:
@@ -238,7 +252,7 @@ jobs:
 
   publish-release:
     name: Tag & Publish GitHub Release
-    needs: [package-renku-x86_64, qemu-e2e]
+    needs: [test-and-lint, package-renku-x86_64, qemu-e2e]
     concurrency:
       group: release-publish-renku-spotlight
       cancel-in-progress: false
