@@ -26,10 +26,12 @@ use renku_spotlight::desktop::pick_directory_dialog;
 use renku_spotlight::frecency::FrecencyStore;
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::plugins::PluginProvider;
-use renku_spotlight::settings::SpotlightSettings;
+use renku_spotlight::quicklook::feedback_banner_palette;
+use renku_spotlight::settings::{ExcludedDirError, SpotlightSettings};
 use renku_spotlight::shortcut;
 use renku_spotlight::text_edit::{TextEditOutcome, apply_text_edit_key};
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::Command;
 
 const PREFS_SIGNATURE: &str = "application/x-vnd.RenkuOS-SpotlightPrefs";
@@ -77,10 +79,18 @@ fn privacy_list_box_height(vp_h: f32, m: &ControlLookMetrics, has_feedback: bool
     visible_rows * row_h + LIST_FRAME_BORDER_PX
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StatusFeedback {
+    message: String,
+    is_error: bool,
+}
+
 struct SpotlightPrefsView {
     catalog: Catalog,
     theme: HaikuTheme,
     settings: SpotlightSettings,
+    settings_path: PathBuf,
+    frecency_path: PathBuf,
     tabs: TabViewState,
     animate_ui: bool,
     plugin_count: usize,
@@ -88,7 +98,7 @@ struct SpotlightPrefsView {
     scrollbar: ScrollBarState,
     last_track_travel: f32,
     browsing_folder: bool,
-    status_feedback: Option<String>,
+    status_feedback: Option<StatusFeedback>,
     focus_handle: FocusHandle,
 }
 
@@ -101,12 +111,35 @@ impl SpotlightPrefsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_paths(
+            catalog,
+            theme,
+            initial_tab,
+            animate_ui,
+            SpotlightSettings::default_config_path(),
+            FrecencyStore::default_path(),
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_paths(
+        catalog: Catalog,
+        theme: HaikuTheme,
+        initial_tab: usize,
+        animate_ui: bool,
+        settings_path: PathBuf,
+        frecency_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe_window_appearance(window, |this, _win, cx| {
             this.theme = HaikuTheme::from_system();
             cx.notify();
         })
         .detach();
-        let settings = SpotlightSettings::load_default();
+        let settings = SpotlightSettings::load_from(&settings_path);
         let plugin_count = PluginProvider::default_renku().discover_plugins().len();
         let scrollbar = ScrollBarState::with_bounds(settings.excluded_dirs.len(), 6);
         let mut tabs = TabViewState::new(vec![
@@ -118,6 +151,8 @@ impl SpotlightPrefsView {
             catalog,
             theme,
             settings,
+            settings_path,
+            frecency_path,
             tabs,
             animate_ui,
             plugin_count,
@@ -175,15 +210,55 @@ impl SpotlightPrefsView {
         }
     }
 
+    fn set_feedback(&mut self, message: impl Into<String>, is_error: bool) {
+        self.status_feedback = Some(StatusFeedback {
+            message: message.into(),
+            is_error,
+        });
+    }
+
+    fn set_catalog_feedback(&mut self, key: &str, is_error: bool) {
+        let msg = self.catalog.tr(key).to_string();
+        self.set_feedback(msg, is_error);
+    }
+
     fn save(&mut self) {
-        match self.settings.save_default() {
+        match self.settings.save_to(&self.settings_path) {
             Ok(()) => {
-                self.status_feedback = Some(self.catalog.tr("Settings saved.").to_string());
+                self.set_catalog_feedback("Settings saved.", false);
             }
             Err(e) => {
-                self.status_feedback = Some(format!("Error: {}", e));
+                self.set_feedback(format!("Error: {}", e), true);
             }
         }
+    }
+
+    fn try_add_and_save_excluded_dir(&mut self, raw: &str, clear_input_on_ok: bool) {
+        match self.settings.try_add_excluded_dir(raw) {
+            Ok(()) => {
+                if clear_input_on_ok {
+                    self.input.clear();
+                }
+                self.save();
+            }
+            Err(ExcludedDirError::Empty) => {
+                self.set_catalog_feedback("Enter an absolute folder path to exclude.", true);
+            }
+            Err(ExcludedDirError::NotAbsolute | ExcludedDirError::InvalidChars) => {
+                self.set_catalog_feedback(
+                    "Excluded folder path must be an absolute path starting with '/'.",
+                    true,
+                );
+            }
+            Err(ExcludedDirError::Duplicate) => {
+                self.set_catalog_feedback("That folder is already in the excluded list.", true);
+            }
+        }
+    }
+
+    fn submit_excluded_dir_input(&mut self) {
+        let raw = self.input.text().to_string();
+        self.try_add_and_save_excluded_dir(&raw, true);
     }
 
     fn launch_folder_picker(&mut self, cx: &mut Context<Self>) {
@@ -204,10 +279,8 @@ impl SpotlightPrefsView {
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.browsing_folder = false;
-                if let Some(dir) = picked
-                    && view.settings.add_excluded_dir(&dir)
-                {
-                    view.save();
+                if let Some(dir) = picked {
+                    view.try_add_and_save_excluded_dir(&dir, false);
                 }
                 cx.notify();
             });
@@ -226,10 +299,7 @@ impl SpotlightPrefsView {
             return;
         }
         if key_low == "enter" {
-            if self.settings.add_excluded_dir(self.input.text()) {
-                self.input.clear();
-                self.save();
-            }
+            self.submit_excluded_dir_input();
             cx.notify();
             return;
         }
@@ -391,16 +461,12 @@ impl SpotlightPrefsView {
                             self.catalog.tr("Clear Recent History"),
                             ButtonStyle::Standard,
                             cx.listener(|this, _ev, _win, cx| {
-                                match FrecencyStore::clear_default_file() {
+                                match FrecencyStore::clear_file(&this.frecency_path) {
                                     Ok(()) => {
-                                        this.status_feedback = Some(
-                                            this.catalog
-                                                .tr("Recent history cleared.")
-                                                .to_string(),
-                                        );
+                                        this.set_catalog_feedback("Recent history cleared.", false);
                                     }
                                     Err(err) => {
-                                        this.status_feedback = Some(format!("Error: {err}"));
+                                        this.set_feedback(format!("Error: {err}"), true);
                                     }
                                 }
                                 cx.notify();
@@ -413,8 +479,8 @@ impl SpotlightPrefsView {
                             cx.listener(|this, _ev, _win, cx| {
                                 let bin = shortcut::resolve_install_binary_path(None);
                                 match shortcut::install_global_shortcut(&bin) {
-                                    Ok(msg) => this.status_feedback = Some(msg),
-                                    Err(err) => this.status_feedback = Some(err),
+                                    Ok(msg) => this.set_feedback(msg, false),
+                                    Err(err) => this.set_feedback(err, true),
                                 }
                                 cx.notify();
                             }),
@@ -602,10 +668,7 @@ impl SpotlightPrefsView {
                         self.catalog.tr("Add"),
                         ButtonStyle::Default,
                         cx.listener(|this, _ev, _win, cx| {
-                            if this.settings.add_excluded_dir(this.input.text()) {
-                                this.input.clear();
-                                this.save();
-                            }
+                            this.submit_excluded_dir_input();
                             cx.notify();
                         }),
                     ))),
@@ -707,26 +770,18 @@ impl Render for SpotlightPrefsView {
             .child(tab_view);
 
         if let Some(feedback) = &self.status_feedback {
-            let banner_bg = if self.theme.is_dark() {
-                self.theme.control_bg
-            } else {
-                tint_color(self.theme.control_highlight, 0.14)
-            };
-            let banner_fg = if self.theme.is_dark() {
-                self.theme.control_text
-            } else {
-                self.theme.control_highlight
-            };
+            let (banner_bg, banner_border, banner_fg) =
+                feedback_banner_palette(&self.theme, feedback.is_error);
             let banner = div()
                 .bg(rgb(banner_bg))
                 .border_1()
-                .border_color(rgb(self.theme.control_highlight))
+                .border_color(rgb(banner_border))
                 .rounded(px(2.0))
                 .px(px(10.0))
                 .py(px(5.0))
                 .text_size(px(m.sub_font))
                 .text_color(rgb(banner_fg))
-                .child(feedback.clone());
+                .child(feedback.message.clone());
             if self.animate_ui {
                 root = root.child(div().overflow_hidden().child(
                     banner.with_appear_transition(
@@ -831,6 +886,42 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Keystroke, Modifiers, PlatformInput, Point};
+
+    fn mouse_down(button: MouseButton, x: f32, y: f32) -> PlatformInput {
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: Point::new(px(x), px(y)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        })
+    }
+
+    fn key_down(key: &str, key_char: Option<&str>) -> PlatformInput {
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers: Modifiers::default(),
+                key: key.to_string(),
+                key_char: key_char.map(String::from),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        })
+    }
+
+    fn type_text(
+        cx: &mut gpui::AsyncApp,
+        any_win: gpui::AnyWindowHandle,
+        text: &str,
+    ) {
+        for ch in text.chars() {
+            let s = ch.to_string();
+            let _ = cx.update_window(any_win, |_, window, cx| {
+                window.dispatch_event(key_down(&s, Some(&s)), cx);
+            });
+        }
+    }
 
     #[test]
     fn privacy_list_and_scrollbar_never_overflow_viewport_at_any_scroll_offset() {
@@ -880,5 +971,213 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn headless_prefs_general_and_privacy_tabs_persist_and_validate_inputs() {
+        let tmp = std::env::temp_dir().join(format!("renku_spotlight_prefs_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let settings_path = tmp.join("settings.conf");
+        let frecency_path = tmp.join("frecency.conf");
+        std::fs::write(&frecency_path, "# dummy frecency\n").unwrap();
+
+        let platform = RenkuPlatform::new_headless_software(2);
+        let sp = settings_path.clone();
+        let fp = frecency_path.clone();
+        let sp_check = settings_path.clone();
+        let fp_check = frecency_path.clone();
+        let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let passed_app = passed.clone();
+
+        Application::with_platform(platform).run(move |cx| {
+            let bounds = Bounds::centered(
+                None,
+                size(px(PREFS_WINDOW_WIDTH), px(PREFS_WINDOW_HEIGHT)),
+                cx,
+            );
+            let open_task = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let catalog = Catalog::for_locale("en");
+                    let theme = HaikuTheme::light();
+                    cx.new(|cx| {
+                        SpotlightPrefsView::new_with_paths(
+                            catalog, theme, 0, false, sp, fp, window, cx,
+                        )
+                    })
+                },
+            );
+
+            let passed_win = passed_app.clone();
+            cx.spawn(async move |cx| {
+                let handle = open_task.await.unwrap();
+                let any_win: gpui::AnyWindowHandle = handle.into();
+                let draw = |cx: &mut gpui::AsyncApp| {
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        let _ = window.draw(cx);
+                    });
+                };
+                let dispatch = |cx: &mut gpui::AsyncApp, ev: PlatformInput| {
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        window.dispatch_event(ev, cx);
+                    });
+                };
+
+                draw(cx);
+
+                // 1. General tab: toggle category checkboxes and dismiss-on-blur via mouse clicks
+                // Left column: Applications & Settings (row 0), Files & Folders (row 1), Contacts (row 2)
+                dispatch(cx, mouse_down(MouseButton::Left, 70.0, 102.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(!view.settings.enable_applications, "Applications checkbox should toggle off");
+                });
+                let saved = SpotlightSettings::load_from(&sp_check);
+                assert!(!saved.enable_applications, "settings.conf must persist enable_applications=false");
+
+                // Right column: Calculator & Developer Tools
+                dispatch(cx, mouse_down(MouseButton::Left, 410.0, 102.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(!view.settings.enable_calculator, "Calculator checkbox should toggle off");
+                });
+
+                // Dismiss when clicking outside checkbox
+                dispatch(cx, mouse_down(MouseButton::Left, 70.0, 352.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(!view.settings.dismiss_on_blur, "dismiss_on_blur checkbox should toggle off");
+                });
+                let saved = SpotlightSettings::load_from(&sp_check);
+                assert!(!saved.dismiss_on_blur);
+                assert!(!saved.enable_calculator);
+
+                // Clear Recent History button removes frecency.conf
+                assert!(fp_check.exists());
+                dispatch(cx, mouse_down(MouseButton::Left, 100.0, 400.0));
+                draw(cx);
+                assert!(!fp_check.exists(), "Clear Recent History must remove frecency.conf");
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        view.status_feedback
+                            .as_ref()
+                            .is_some_and(|fb| !fb.is_error && fb.message.contains("Recent history cleared")),
+                        "expected cleared feedback, got {:?}",
+                        view.status_feedback
+                    );
+                });
+
+                // 2. Switch to Privacy & Plugins tab via tab bar click
+                dispatch(cx, mouse_down(MouseButton::Left, 140.0, 24.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.tabs.selected, 1, "should switch to Privacy & Plugins tab");
+                    view.status_feedback = None;
+                });
+                draw(cx);
+
+                // 3. Submit empty input -> must show validation error feedback banner
+                dispatch(cx, key_down("enter", None));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        view.status_feedback.as_ref().is_some_and(|fb| fb.is_error),
+                        "empty excluded dir submission must show validation error feedback, got {:?}",
+                        view.status_feedback
+                    );
+                    view.status_feedback = None;
+                });
+
+                // 4. Submit relative directory -> must reject and show error banner
+                type_text(cx, any_win, "relative/path");
+                dispatch(cx, key_down("enter", None));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        !view.settings.excluded_dirs.contains(&"relative/path".to_string()),
+                        "relative path must be rejected"
+                    );
+                    assert!(
+                        view.status_feedback.as_ref().is_some_and(|fb| fb.is_error),
+                        "relative path rejection must show validation error banner, got {:?}",
+                        view.status_feedback
+                    );
+                    view.input.clear();
+                    view.status_feedback = None;
+                });
+
+                // 5. Add valid absolute directory -> added & persisted
+                type_text(cx, any_win, "/boot/home/e2e_secret/");
+                dispatch(cx, key_down("enter", None));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        view.settings
+                            .excluded_dirs
+                            .contains(&"/boot/home/e2e_secret".to_string()),
+                        "valid absolute dir must be added"
+                    );
+                    assert!(view.input.is_empty());
+                    assert!(
+                        view.status_feedback.as_ref().is_some_and(|fb| !fb.is_error),
+                        "valid add must show non-error saved feedback"
+                    );
+                    view.status_feedback = None;
+                });
+                let saved = SpotlightSettings::load_from(&sp_check);
+                assert!(saved
+                    .excluded_dirs
+                    .contains(&"/boot/home/e2e_secret".to_string()));
+
+                // 6. Submit duplicate directory via Add button click -> must show error banner
+                type_text(cx, any_win, "/boot/home/e2e_secret");
+                dispatch(cx, mouse_down(MouseButton::Left, 705.0, 120.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        view.status_feedback.as_ref().is_some_and(|fb| fb.is_error),
+                        "duplicate excluded dir must show error banner, got {:?}",
+                        view.status_feedback
+                    );
+                    view.input.clear();
+                });
+
+                // 7. Click Remove on first row -> removes & persists
+                let first_dir = handle
+                    .update(cx, |view, _, _| view.settings.excluded_dirs[0].clone())
+                    .unwrap();
+                dispatch(cx, mouse_down(MouseButton::Left, 680.0, 174.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        !view.settings.excluded_dirs.contains(&first_dir),
+                        "Remove button must remove row 0 ({first_dir})"
+                    );
+                });
+                let saved = SpotlightSettings::load_from(&sp_check);
+                assert!(!saved.excluded_dirs.contains(&first_dir));
+
+                // 8. Click Reset Defaults -> restores defaults & persists
+                dispatch(cx, mouse_down(MouseButton::Left, 90.0, 488.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.settings, SpotlightSettings::default());
+                });
+                let saved = SpotlightSettings::load_from(&sp_check);
+                assert_eq!(saved, SpotlightSettings::default());
+
+                passed_win.set(true);
+                cx.update(|app| app.quit());
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(passed.get(), "headless SpotlightPrefs interaction test did not complete");
     }
 }

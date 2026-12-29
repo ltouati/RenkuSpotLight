@@ -143,4 +143,46 @@ mod tests {
         assert_eq!(cat.tr("CALCULATOR"), "RECHNER");
         assert_eq!(cat.tr("ACTIONS"), "AKTIONEN");
     }
+
+    #[test]
+    fn all_five_catkeys_catalogs_have_exact_key_parity() {
+        use std::collections::BTreeSet;
+        const CATKEYS_EN: &str = include_str!("../data/catalogs/en.catkeys");
+        let parse_keys = |name: &str, raw: &str| -> BTreeSet<String> {
+            let mut keys = BTreeSet::new();
+            for (idx, line) in raw.lines().enumerate() {
+                if idx == 0 {
+                    assert!(
+                        line.contains(APP_SIGNATURE),
+                        "{name}: missing signature in header"
+                    );
+                    continue;
+                }
+                assert!(!line.trim().is_empty(), "{name}: blank line at {}", idx + 1);
+                let cols: Vec<&str> = line.split('\t').collect();
+                assert_eq!(cols.len(), 4, "{name}: expected 4 columns at {}", idx + 1);
+                assert!(
+                    keys.insert(cols[0].to_string()),
+                    "{name}: duplicate key {:?}",
+                    cols[0]
+                );
+            }
+            keys
+        };
+        let en = parse_keys("en.catkeys", CATKEYS_EN);
+        for (name, raw) in [
+            ("de.catkeys", CATKEYS_DE),
+            ("es.catkeys", CATKEYS_ES),
+            ("fr.catkeys", CATKEYS_FR),
+            ("ja.catkeys", CATKEYS_JA),
+        ] {
+            let keys = parse_keys(name, raw);
+            let missing: Vec<_> = en.difference(&keys).cloned().collect();
+            let extra: Vec<_> = keys.difference(&en).cloned().collect();
+            assert!(
+                missing.is_empty() && extra.is_empty(),
+                "{name} parity mismatch vs en.catkeys: missing={missing:?}, extra={extra:?}"
+            );
+        }
+    }
 }

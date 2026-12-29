@@ -5,6 +5,7 @@
 //! `RenkuQuickLook` into `RenkuSpotLight`.
 
 use crate::providers::{ResultAction, ResultCategory, SearchResult};
+use renku_kit::{HaikuTheme, tint_color, wcag_contrast_ratio};
 use std::path::Path;
 use std::time::Duration;
 
@@ -163,6 +164,62 @@ pub fn is_quicklook_popout_shortcut(
         return true;
     }
     key.eq_ignore_ascii_case("y") && (alt || platform) && !ctrl
+}
+
+/// Returns `Some(-1)` for `Alt/Ctrl/Cmd+Left` and `Some(1)` for
+/// `Alt/Ctrl/Cmd+Right` (inline Quick Look PDF paging), leaving unmodified
+/// Left/Right arrows free for search-bar caret navigation.
+pub fn inline_pdf_page_delta(key: &str, alt: bool, ctrl: bool, platform: bool) -> Option<isize> {
+    if !(alt || ctrl || platform) {
+        return None;
+    }
+    if key.eq_ignore_ascii_case("left") {
+        Some(-1)
+    } else if key.eq_ignore_ascii_case("right") {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// Matches `Alt/Ctrl/Cmd+M` for toggling inline Quick Look Markdown/HTML
+/// `Source` vs `Preview` mode without hijacking plain `'m'` typing.
+pub fn is_inline_source_toggle_shortcut(
+    key: &str,
+    alt: bool,
+    ctrl: bool,
+    platform: bool,
+) -> bool {
+    key.eq_ignore_ascii_case("m") && (alt || ctrl || platform)
+}
+
+/// Returns `(background, border, foreground)` `0xRRGGBB` colors for a status
+/// or validation error banner that strictly meet WCAG AA (>= 4.5:1) contrast
+/// across both Light and Dark themes and every accent preset (including Amber).
+pub fn feedback_banner_palette(theme: &HaikuTheme, is_error: bool) -> (u32, u32, u32) {
+    if is_error {
+        if theme.is_dark() {
+            (0x451a1a, 0xef4444, 0xfecaca)
+        } else {
+            (0xfef2f2, 0xdc2626, 0x991b1b)
+        }
+    } else if theme.is_dark() {
+        let bg = theme.control_bg;
+        let fg = if wcag_contrast_ratio(theme.control_text, bg) >= 4.5 {
+            theme.control_text
+        } else {
+            0xf8fafc
+        };
+        (bg, theme.control_highlight, fg)
+    } else {
+        let bg = tint_color(theme.control_highlight, 0.14);
+        let fg = if wcag_contrast_ratio(theme.panel_text, bg) >= 4.5 {
+            theme.panel_text
+        } else {
+            0x111111
+        };
+        (bg, theme.control_highlight, fg)
+    }
 }
 
 pub fn should_request_spotlight_frame(is_animated: bool, show_loading: bool) -> bool {
@@ -386,5 +443,44 @@ mod tests {
         let short_desc = format_compact_subtitle(long_desc, 24);
         assert!(short_desc.chars().count() <= 24);
         assert!(short_desc.ends_with('…'));
+    }
+
+    #[test]
+    fn inline_quicklook_shortcuts_do_not_hijack_plain_typing_or_cursor_keys() {
+        assert_eq!(inline_pdf_page_delta("left", false, false, false), None);
+        assert_eq!(inline_pdf_page_delta("right", false, false, false), None);
+        assert_eq!(inline_pdf_page_delta("left", true, false, false), Some(-1));
+        assert_eq!(inline_pdf_page_delta("right", true, false, false), Some(1));
+        assert_eq!(inline_pdf_page_delta("left", false, true, false), Some(-1));
+        assert_eq!(inline_pdf_page_delta("right", false, false, true), Some(1));
+
+        assert!(!is_inline_source_toggle_shortcut("m", false, false, false));
+        assert!(is_inline_source_toggle_shortcut("m", true, false, false));
+        assert!(is_inline_source_toggle_shortcut("M", false, true, false));
+        assert!(is_inline_source_toggle_shortcut("m", false, false, true));
+    }
+
+    #[test]
+    fn feedback_banner_palette_meets_wcag_aa_across_all_accents_and_modes() {
+        use renku_kit::AccentPreset;
+        let accents: Vec<u32> = AccentPreset::ALL
+            .iter()
+            .map(|p| p.rgb())
+            .chain(std::iter::once(0xfacc15)) // bright yellow stress case
+            .collect();
+        for base in [HaikuTheme::light(), HaikuTheme::dark()] {
+            for &accent in &accents {
+                let theme = base.with_accent(accent);
+                for is_error in [false, true] {
+                    let (bg, _border, fg) = feedback_banner_palette(&theme, is_error);
+                    let ratio = wcag_contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "feedback banner contrast {ratio:.2} < 4.5 for dark={} accent=#{accent:06x} error={is_error} (fg=#{fg:06x} bg=#{bg:06x})",
+                        theme.is_dark()
+                    );
+                }
+            }
+        }
     }
 }

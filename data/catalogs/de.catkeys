@@ -128,3 +128,7 @@ Preferences · Pair and manage Bluetooth devices	Spotlight		Einstellungen · Blu
 Preferences · Manage global hotkeys and bindings	Spotlight		Einstellungen · Globale Tastaturkürzel verwalten
 Power · Reboot system cleanly	Spotlight		Energie · System sauber neu starten
 Power · Power off system cleanly	Spotlight		Energie · System sauber herunterfahren
+Path not found	Spotlight		Pfad nicht gefunden
+Enter an absolute folder path to exclude.	Spotlight		Geben Sie einen absoluten Ordnerpfad zum Ausschließen ein.
+Excluded folder path must be an absolute path starting with '/'.	Spotlight		Der ausgeschlossene Ordnerpfad muss ein absoluter Pfad sein, der mit „/“ beginnt.
+That folder is already in the excluded list.	Spotlight		Dieser Ordner ist bereits in der Ausschlussliste.

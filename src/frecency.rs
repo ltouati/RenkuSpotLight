@@ -126,12 +126,15 @@ impl FrecencyStore {
         self.entries.clear();
     }
 
-    pub fn clear_default_file() -> std::io::Result<()> {
-        let p = Self::default_path();
-        if p.exists() {
-            std::fs::remove_file(p)?;
+    pub fn clear_file(path: &Path) -> std::io::Result<()> {
+        if path.exists() {
+            std::fs::remove_file(path)?;
         }
         Ok(())
+    }
+
+    pub fn clear_default_file() -> std::io::Result<()> {
+        Self::clear_file(&Self::default_path())
     }
 
     pub fn len(&self) -> usize {

@@ -128,3 +128,7 @@ Preferences · Pair and manage Bluetooth devices	Spotlight		Préférences · Ass
 Preferences · Manage global hotkeys and bindings	Spotlight		Préférences · Gérer les raccourcis clavier globaux
 Power · Reboot system cleanly	Spotlight		Alimentation · Redémarrer le système proprement
 Power · Power off system cleanly	Spotlight		Alimentation · Éteindre le système proprement
+Path not found	Spotlight		Chemin introuvable
+Enter an absolute folder path to exclude.	Spotlight		Saisissez un chemin absolu de dossier à exclure.
+Excluded folder path must be an absolute path starting with '/'.	Spotlight		Le chemin du dossier exclu doit être un chemin absolu commençant par « / ».
+That folder is already in the excluded list.	Spotlight		Ce dossier figure déjà dans la liste d'exclusion.

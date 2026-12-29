@@ -5,7 +5,11 @@
 //! Haiku/RenkuOS Interface Kit widgets: `BTextControl`, `BScrollBar`, `BButton`,
 //! `BBox`, `BSeparatorView`, `HaikuControlLook`, and native HVIF icons).
 
-use crate::commands::{CommandOutcome, execute_system_command, launch_shell_command, launch_url};
+#[cfg(test)]
+use crate::commands::execute_system_command_with_trash_dir;
+use crate::commands::{
+    CommandOutcome, execute_system_command, launch_shell_command, launch_url,
+};
 use crate::inline_preview::{
     CachedInlinePreview, INLINE_PDF_RENDER_DIM, InlineImageCache, InlineImageKey,
     InlineLoadingState, InlinePreviewPayload, InlinePreviewRequest, MAX_INLINE_GPU_IMAGES,
@@ -48,7 +52,8 @@ use renku_spotlight::providers::{
 };
 use renku_spotlight::quicklook::{
     EscapeOutcome, QUICKLOOK_BINARY_PATH, SPOTLIGHT_PREFETCH_BYTES, compute_footer_hints,
-    format_compact_subtitle, is_quicklook_popout_shortcut, is_quicklook_previewable,
+    feedback_banner_palette, format_compact_subtitle, inline_pdf_page_delta,
+    is_inline_source_toggle_shortcut, is_quicklook_popout_shortcut, is_quicklook_previewable,
     preview_debounce_for_trigger, primary_action_catalog_key, quicklook_popout_args,
     resolve_escape_action, result_count_catalog_key, should_request_spotlight_frame,
 };
@@ -108,6 +113,10 @@ pub struct SpotlightView {
     ql_catalog: renku_quicklook::i18n::Catalog,
     settings: SpotlightSettings,
     frecency: FrecencyStore,
+    #[cfg(test)]
+    frecency_path: Option<PathBuf>,
+    #[cfg(test)]
+    trash_dir_override: Option<PathBuf>,
     running_apps: HashSet<PathBuf>,
     theme: HaikuTheme,
     icons: IconCache,
@@ -125,6 +134,8 @@ pub struct SpotlightView {
     preview_track_travel: f32,
     focus_handle: FocusHandle,
     status_feedback: Option<String>,
+    #[cfg(test)]
+    last_ql_feedback_rendered: Option<String>,
     // Embedded Quick Look state
     ql_runner: InlinePreviewRunner,
     ql_target_path: Option<PathBuf>,
@@ -257,6 +268,10 @@ impl SpotlightView {
             ql_catalog,
             settings,
             frecency,
+            #[cfg(test)]
+            frecency_path: None,
+            #[cfg(test)]
+            trash_dir_override: None,
             running_apps,
             theme,
             icons: IconCache::new(),
@@ -274,6 +289,8 @@ impl SpotlightView {
             preview_track_travel: 200.0,
             focus_handle,
             status_feedback: None,
+            #[cfg(test)]
+            last_ql_feedback_rendered: None,
             ql_runner,
             ql_target_path: None,
             ql_pdf_page: 0,
@@ -289,6 +306,19 @@ impl SpotlightView {
             ql_anim_frame_idx: 0,
         };
         view.refresh_results(false, cx);
+        if !async_mode {
+            println!(
+                "[headless] query={:?} results={}",
+                view.input.text(),
+                view.results.len()
+            );
+            for item in &view.results {
+                println!(
+                    "[headless] hit: {:?} | {} | {}",
+                    item.category, item.title, item.subtitle
+                );
+            }
+        }
         view
     }
 
@@ -591,15 +621,15 @@ impl SpotlightView {
         }
     }
 
-    fn step_inline_pdf_page(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn step_inline_pdf_page(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
         let Some(doc) = self.ql_document.as_deref() else {
-            return;
+            return false;
         };
         let PreviewBody::Pdf { total_pages, .. } = &doc.body else {
-            return;
+            return false;
         };
         if *total_pages <= 1 {
-            return;
+            return false;
         }
         let next =
             (self.ql_pdf_page as isize + delta).clamp(0, (*total_pages - 1) as isize) as usize;
@@ -607,6 +637,21 @@ impl SpotlightView {
             && let Some(path) = self.ql_target_path.clone()
         {
             self.dispatch_quicklook_load(path, next, cx);
+        }
+        true
+    }
+
+    fn toggle_inline_source_view(&mut self) -> bool {
+        if self
+            .ql_document
+            .as_deref()
+            .is_some_and(PreviewDocument::has_source_toggle)
+        {
+            self.ql_show_source = !self.ql_show_source;
+            self.preview_scrollbar.offset = 0;
+            true
+        } else {
+            false
         }
     }
 
@@ -744,6 +789,11 @@ impl SpotlightView {
     fn record_frecency_launch(&mut self, item: &SearchResult) {
         self.frecency
             .record_launch(item, self.input.text(), now_unix_secs());
+        #[cfg(test)]
+        if let Some(ref p) = self.frecency_path {
+            let _ = self.frecency.save_to(p);
+            return;
+        }
         let _ = self.frecency.save_default();
     }
 
@@ -815,7 +865,16 @@ impl SpotlightView {
             }
             ResultAction::SystemCommand(cmd) => {
                 self.record_frecency_launch(&item);
-                match execute_system_command(cmd, &item.title, &self.catalog) {
+                #[cfg(test)]
+                let outcome = match self.trash_dir_override.as_deref() {
+                    Some(dir) => {
+                        execute_system_command_with_trash_dir(cmd, &item.title, &self.catalog, dir)
+                    }
+                    None => execute_system_command(cmd, &item.title, &self.catalog),
+                };
+                #[cfg(not(test))]
+                let outcome = execute_system_command(cmd, &item.title, &self.catalog);
+                match outcome {
                     CommandOutcome::Quit => cx.quit(),
                     CommandOutcome::ToggleTheme => {
                         self.theme = HaikuTheme::toggle_system_light_dark(self.theme.is_dark());
@@ -873,6 +932,18 @@ impl SpotlightView {
         let key_low = event.keystroke.key.to_ascii_lowercase();
         if cmd_mod && key_low == "c" {
             self.copy_selected_or_query(cx);
+            cx.notify();
+            return;
+        }
+        if let Some(delta) = inline_pdf_page_delta(&key_low, mods.alt, mods.control, mods.platform)
+            && self.step_inline_pdf_page(delta, cx)
+        {
+            cx.notify();
+            return;
+        }
+        if is_inline_source_toggle_shortcut(&key_low, mods.alt, mods.control, mods.platform)
+            && self.toggle_inline_source_view()
+        {
             cx.notify();
             return;
         }
@@ -1206,7 +1277,9 @@ impl SpotlightView {
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _win, cx| {
                             this.selected_index = idx;
-                            this.armed_confirmation = None;
+                            if this.armed_confirmation != Some(idx) {
+                                this.armed_confirmation = None;
+                            }
                             this.sync_quicklook_selection(false, cx);
                             if ev.click_count >= 2 {
                                 let reveal = ev.modifiers.alt || ev.modifiers.platform;
@@ -1496,9 +1569,9 @@ impl SpotlightView {
                 toggle_label,
                 ButtonStyle::Compact,
                 cx.listener(|this, _ev, _win, cx| {
-                    this.ql_show_source = !this.ql_show_source;
-                    this.preview_scrollbar.offset = 0;
-                    cx.notify();
+                    if this.toggle_inline_source_view() {
+                        cx.notify();
+                    }
                 }),
             ));
         }
@@ -1540,8 +1613,14 @@ impl SpotlightView {
 
         // Viewport dimensions inside the Preview-First pane:
         // header (50px) + action bar (46px) + vertical padding/frames (~22px)
+        // + optional status feedback banner (~34px)
+        let feedback_h = if self.status_feedback.is_some() {
+            (m.sub_font * 1.45 + 18.0).ceil()
+        } else {
+            0.0
+        };
         let vp_w = (pane_w - 22.0).max(200.0);
-        let vp_h = (pane_h - 118.0).max(160.0);
+        let vp_h = (pane_h - 118.0 - feedback_h).max(140.0);
 
         let content_el: gpui::Div = if show_loading
             && let Some((lpath, started_at)) = self
@@ -1661,7 +1740,7 @@ impl SpotlightView {
                 }),
             ));
 
-        div()
+        let mut ql_pane = div()
             .flex_1()
             .h_full()
             .bg(rgb(self.theme.panel_bg))
@@ -1735,9 +1814,60 @@ impl SpotlightView {
                     .pb(px(4.0))
                     .overflow_hidden()
                     .child(recessed_outer_frame(&self.theme, true, scroll_inner)),
+            );
+
+        if let Some(banner) = self.render_status_feedback_banner(m.sub_font) {
+            #[cfg(test)]
+            {
+                self.last_ql_feedback_rendered = self.status_feedback.clone();
+            }
+            ql_pane = ql_pane.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .pt(px(2.0))
+                    .child(banner),
+            );
+        } else {
+            #[cfg(test)]
+            {
+                self.last_ql_feedback_rendered = None;
+            }
+        }
+
+        // Compact Action Bar
+        ql_pane.child(actions_row)
+    }
+
+    fn render_status_feedback_banner(&self, font_size: f32) -> Option<gpui::AnyElement> {
+        let feedback = self.status_feedback.as_ref()?;
+        let (banner_bg, banner_border, banner_fg) = feedback_banner_palette(&self.theme, false);
+        let banner = div()
+            .w_full()
+            .bg(rgb(banner_bg))
+            .border_1()
+            .border_color(rgb(banner_border))
+            .rounded(px(2.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .text_size(px(font_size))
+            .text_color(rgb(banner_fg))
+            .child(feedback.clone());
+        if self.animate_ui {
+            Some(
+                div()
+                    .overflow_hidden()
+                    .child(banner.with_appear_transition(
+                        "sl-feedback-appear",
+                        Transition::move_edge(Edge::Bottom, 6.0).combined(Transition::opacity()),
+                        Motion::ease_out(ms(SPOTLIGHT_FEEDBACK_APPEAR_MS)),
+                    ))
+                    .into_any_element(),
             )
-            // Compact Action Bar
-            .child(actions_row)
+        } else {
+            Some(banner.into_any_element())
+        }
     }
 
     fn render_standard_preview_pane(
@@ -1977,38 +2107,8 @@ impl SpotlightView {
             pane = pane.child(body);
         }
 
-        if let Some(feedback) = &self.status_feedback {
-            let banner_bg = if self.theme.is_dark() {
-                self.theme.control_bg
-            } else {
-                tint_color(self.theme.control_highlight, 0.14)
-            };
-            let banner_fg = if self.theme.is_dark() {
-                self.theme.control_text
-            } else {
-                self.theme.control_highlight
-            };
-            let banner = div()
-                .bg(rgb(banner_bg))
-                .border_1()
-                .border_color(rgb(self.theme.control_highlight))
-                .rounded(px(2.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .text_size(px(m.plain_font))
-                .text_color(rgb(banner_fg))
-                .child(feedback.clone());
-            if self.animate_ui {
-                pane = pane.child(div().mt(px(4.0)).overflow_hidden().child(
-                    banner.with_appear_transition(
-                        "sl-feedback-appear",
-                        Transition::move_edge(Edge::Bottom, 6.0).combined(Transition::opacity()),
-                        Motion::ease_out(ms(SPOTLIGHT_FEEDBACK_APPEAR_MS)),
-                    ),
-                ));
-            } else {
-                pane = pane.child(banner.mt(px(4.0)));
-            }
+        if let Some(banner) = self.render_status_feedback_banner(m.plain_font) {
+            pane = pane.child(div().mt(px(4.0)).child(banner));
         }
 
         pane
@@ -2335,5 +2435,701 @@ impl Render for SpotlightView {
                     .border_color(rgb(bevel_hi))
                     .child(body_el),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        AppContext, Application, Bounds, Keystroke, Modifiers, PlatformInput, Point, WindowBounds,
+        WindowOptions, size,
+    };
+    use gpui_renku::RenkuPlatform;
+    use renku_spotlight::plugins::PluginProvider;
+    use renku_spotlight::providers::{
+        ApplicationProvider, BfsMetadataProvider, BfsQueryProvider,
+    };
+
+    fn mouse_down_clicks(button: MouseButton, x: f32, y: f32, click_count: usize) -> PlatformInput {
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: Point::new(px(x), px(y)),
+            modifiers: Modifiers::default(),
+            click_count,
+            first_mouse: false,
+        })
+    }
+
+    fn mouse_down(button: MouseButton, x: f32, y: f32) -> PlatformInput {
+        mouse_down_clicks(button, x, y, 1)
+    }
+
+    fn mouse_move(pressed: Option<MouseButton>, x: f32, y: f32) -> PlatformInput {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: Point::new(px(x), px(y)),
+            pressed_button: pressed,
+            modifiers: Modifiers::default(),
+        })
+    }
+
+    fn mouse_up(button: MouseButton, x: f32, y: f32) -> PlatformInput {
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: Point::new(px(x), px(y)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        })
+    }
+
+    fn key_event(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> PlatformInput {
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers,
+                key: key.to_string(),
+                key_char: key_char.map(String::from),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        })
+    }
+
+    fn key_down(key: &str) -> PlatformInput {
+        key_event(key, None, Modifiers::default())
+    }
+
+    fn key_ctrl(key: &str) -> PlatformInput {
+        key_event(
+            key,
+            None,
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn key_alt(key: &str) -> PlatformInput {
+        key_event(
+            key,
+            None,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn type_query(cx: &mut gpui::AsyncApp, any_win: gpui::AnyWindowHandle, text: &str) {
+        for ch in text.chars() {
+            let s = ch.to_string();
+            let key = if ch == ' ' { "space".to_string() } else { s.clone() };
+            let _ = cx.update_window(any_win, |_, window, cx| {
+                window.dispatch_event(key_event(&key, Some(&s), Modifiers::default()), cx);
+            });
+        }
+    }
+
+    fn test_engine_with_files(files: Vec<PathBuf>) -> SearchEngine {
+        let mut apps_list = Vec::new();
+        for i in 0..14 {
+            apps_list.push((
+                format!("AppItem{i:02}"),
+                PathBuf::from(format!("/boot/system/apps/AppItem{i:02}")),
+            ));
+        }
+        SearchEngine::with_providers(
+            ApplicationProvider::from_entries(apps_list),
+            BfsQueryProvider::with_backend(20, move |_pred, _limit, _cancel| files.clone()),
+            BfsMetadataProvider::with_backends(10, |_, _, _| Vec::new(), |_, _| None),
+            PluginProvider::from_dirs(Vec::new()),
+        )
+    }
+
+    #[test]
+    fn headless_core_queries_navigation_escape_clear_and_scrollbar() {
+        let tmp = std::env::temp_dir().join(format!(
+            "renku_spotlight_core_ui_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let frecency_path = tmp.join("frecency.conf");
+
+        let platform = RenkuPlatform::new_headless_software(2);
+        let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let passed_app = passed.clone();
+
+        Application::with_platform(platform).run(move |cx| {
+            let bounds = Bounds::centered(None, size(px(920.0), px(580.0)), cx);
+            let fp = frecency_path.clone();
+            let open_task = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let engine = test_engine_with_files(Vec::new());
+                    let catalog = Catalog::for_locale("en");
+                    let ql_catalog = renku_quicklook::i18n::Catalog::for_locale("en");
+                    let settings = SpotlightSettings {
+                        excluded_dirs: Vec::new(),
+                        ..SpotlightSettings::default()
+                    };
+                    let theme = HaikuTheme::light();
+                    cx.new(|cx| {
+                        let mut view = SpotlightView::new(
+                            engine,
+                            catalog,
+                            ql_catalog,
+                            settings,
+                            theme,
+                            String::new(),
+                            false,
+                            false,
+                            window,
+                            cx,
+                        );
+                        view.frecency = FrecencyStore::default();
+                        view.frecency_path = Some(fp);
+                        view.refresh_results(false, cx);
+                        view
+                    })
+                },
+            );
+
+            let passed_win = passed_app.clone();
+            cx.spawn(async move |cx| {
+                let handle = open_task.await.unwrap();
+                let any_win: gpui::AnyWindowHandle = handle.into();
+                let draw = |cx: &mut gpui::AsyncApp| {
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        let _ = window.draw(cx);
+                    });
+                };
+                let dispatch = |cx: &mut gpui::AsyncApp, ev: PlatformInput| {
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        window.dispatch_event(ev, cx);
+                    });
+                };
+
+                draw(cx);
+
+                // 1. Core query types: 2+2, #336698, 0xff, uuid, > echo hi, ? haiku
+                type QueryCheck = (&'static str, fn(&SearchResult) -> bool);
+                let queries_and_checks: &[QueryCheck] = &[
+                    ("2+2", |r| r.category == ResultCategory::Calculator && r.title == "4"),
+                    ("#336698", |r| r.preview_swatch == Some(0x336698)),
+                    ("0xff", |r| r.title.contains("255") || r.subtitle.contains("255")),
+                    ("uuid", |r| r.badges.iter().any(|b| b == "UUID")),
+                    ("> echo hi", |r| matches!(&r.action, ResultAction::ShellCommand(c) if c == "echo hi")),
+                    ("? haiku", |r| matches!(&r.action, ResultAction::OpenUrl(u) if u.contains("haiku"))),
+                ];
+                for &(q, check) in queries_and_checks {
+                    let _ = handle.update(cx, |view, _, cx| {
+                        view.input.clear();
+                        view.refresh_results(false, cx);
+                    });
+                    type_query(cx, any_win, q);
+                    draw(cx);
+                    let _ = handle.update(cx, |view, _, _| {
+                        assert!(
+                            view.results.iter().any(check),
+                            "query {q:?} did not yield expected hit; got {:?}",
+                            view.results.iter().map(|r| (&r.title, &r.action)).collect::<Vec<_>>()
+                        );
+                    });
+                }
+
+                // 2. Ctrl+C copies selected value and populates status_feedback
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.input.clear();
+                    view.refresh_results(false, cx);
+                });
+                type_query(cx, any_win, "2+2");
+                draw(cx);
+                dispatch(cx, key_ctrl("c"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.status_feedback.as_deref(), Some("Copied: 4"));
+                });
+
+                // 3. Clear button clears non-empty query
+                dispatch(cx, mouse_down(MouseButton::Left, 878.0, 32.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(view.input.is_empty(), "Clear button must empty the search query");
+                });
+
+                // 4. List navigation: Up/Down/PageDown/PageUp + scrollbar arrow/page/thumb drag
+                type_query(cx, any_win, "AppItem");
+                draw(cx);
+                let total_hits = handle
+                    .update(cx, |view, _, _| {
+                        assert!(view.results.len() >= 12, "expected scrollable app list");
+                        assert!(view.scrollbar.is_scrollable(), "list scrollbar must be active");
+                        assert_eq!(view.selected_index, 0);
+                        view.results.len()
+                    })
+                    .unwrap();
+
+                dispatch(cx, key_down("down"));
+                let _ = handle.update(cx, |view, _, _| assert_eq!(view.selected_index, 1));
+                dispatch(cx, key_down("up"));
+                let _ = handle.update(cx, |view, _, _| assert_eq!(view.selected_index, 0));
+                dispatch(cx, key_down("up"));
+                let _ = handle.update(cx, |view, _, _| assert_eq!(view.selected_index, total_hits - 1));
+                dispatch(cx, key_down("down"));
+                let _ = handle.update(cx, |view, _, _| assert_eq!(view.selected_index, 0));
+
+                dispatch(cx, key_down("pagedown"));
+                let after_pgdn = handle.update(cx, |view, _, _| view.selected_index).unwrap();
+                assert!(after_pgdn > 1, "PageDown must advance selection");
+                dispatch(cx, key_down("pageup"));
+                let _ = handle.update(cx, |view, _, _| assert_eq!(view.selected_index, 0));
+                draw(cx);
+
+                // Scrollbar down arrow click
+                dispatch(cx, mouse_down(MouseButton::Left, 382.0, 535.0));
+                draw(cx);
+                let off_after_arrow = handle.update(cx, |view, _, _| view.scrollbar.offset).unwrap();
+                assert!(off_after_arrow >= 1, "scrollbar down arrow must scroll list");
+
+                // Scrollbar up arrow click
+                dispatch(cx, mouse_down(MouseButton::Left, 382.0, 74.0));
+                draw(cx);
+                let off_after_up = handle.update(cx, |view, _, _| view.scrollbar.offset).unwrap();
+                assert_eq!(off_after_up, 0, "scrollbar up arrow must scroll back to 0");
+
+                // Scrollbar track page-down click (below thumb)
+                dispatch(cx, mouse_down(MouseButton::Left, 382.0, 460.0));
+                draw(cx);
+                let off_after_page = handle.update(cx, |view, _, _| view.scrollbar.offset).unwrap();
+                assert!(off_after_page > 1, "scrollbar track click must page down");
+
+                // Reset offset to 0, then thumb drag downwards
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.scrollbar.offset = 0;
+                    cx.notify();
+                });
+                draw(cx);
+                dispatch(cx, mouse_down(MouseButton::Left, 382.0, 120.0));
+                dispatch(cx, mouse_move(Some(MouseButton::Left), 382.0, 320.0));
+                dispatch(cx, mouse_up(MouseButton::Left, 382.0, 320.0));
+                draw(cx);
+                let off_after_drag = handle.update(cx, |view, _, _| view.scrollbar.offset).unwrap();
+                assert!(off_after_drag > 0, "scrollbar thumb drag must scroll list");
+
+                // 5. 3-stage Escape: disarm confirm -> clear query -> quit
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.input.clear();
+                    view.refresh_results(false, cx);
+                });
+                type_query(cx, any_win, "empty trash");
+                draw(cx);
+                // Enter arms destructive confirmation
+                dispatch(cx, key_down("enter"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.armed_confirmation, Some(0));
+                    assert!(!view.input.is_empty());
+                });
+                // Escape #1: disarms confirmation only, keeps query!
+                dispatch(cx, key_down("escape"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.armed_confirmation, None);
+                    assert_eq!(view.input.text(), "empty trash");
+                });
+                // Escape #2: clears query only, does NOT quit!
+                dispatch(cx, key_down("escape"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(view.input.is_empty());
+                });
+                // Escape #3: quits application cleanly!
+                passed_win.set(true);
+                dispatch(cx, key_down("escape"));
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(passed.get(), "headless core Spotlight test did not complete");
+    }
+
+    #[test]
+    fn headless_destructive_confirmation_keyboard_buttons_and_double_click() {
+        let tmp = std::env::temp_dir().join(format!(
+            "renku_spotlight_destructive_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let trash_dir = tmp.join("Trash");
+        std::fs::create_dir_all(&trash_dir).unwrap();
+        let frecency_path = tmp.join("frecency.conf");
+
+        let platform = RenkuPlatform::new_headless_software(2);
+        let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let passed_app = passed.clone();
+        let td = trash_dir.clone();
+
+        Application::with_platform(platform).run(move |cx| {
+            let bounds = Bounds::centered(None, size(px(920.0), px(580.0)), cx);
+            let fp = frecency_path.clone();
+            let td_open = td.clone();
+            let open_task = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let engine = test_engine_with_files(Vec::new());
+                    let catalog = Catalog::for_locale("en");
+                    let ql_catalog = renku_quicklook::i18n::Catalog::for_locale("en");
+                    let settings = SpotlightSettings::default();
+                    let theme = HaikuTheme::light();
+                    cx.new(|cx| {
+                        let mut view = SpotlightView::new(
+                            engine,
+                            catalog,
+                            ql_catalog,
+                            settings,
+                            theme,
+                            "empty trash".to_string(),
+                            false,
+                            false,
+                            window,
+                            cx,
+                        );
+                        view.frecency = FrecencyStore::default();
+                        view.frecency_path = Some(fp);
+                        view.trash_dir_override = Some(td_open);
+                        view
+                    })
+                },
+            );
+
+            let passed_win = passed_app.clone();
+            let td_check = td.clone();
+            cx.spawn(async move |cx| {
+                let handle = open_task.await.unwrap();
+                let any_win: gpui::AnyWindowHandle = handle.into();
+                let draw = |cx: &mut gpui::AsyncApp| {
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        let _ = window.draw(cx);
+                    });
+                };
+                let dispatch = |cx: &mut gpui::AsyncApp, ev: PlatformInput| {
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        window.dispatch_event(ev, cx);
+                    });
+                };
+
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(
+                        view.results.first().map(|r| &r.action),
+                        Some(&ResultAction::SystemCommand("empty-trash"))
+                    );
+                });
+
+                // 1. Enter arms banner -> Cancel button disarms
+                dispatch(cx, key_down("enter"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.armed_confirmation, Some(0));
+                });
+                // Click Cancel button in preview pane
+                dispatch(cx, mouse_down(MouseButton::Left, 535.0, 312.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.armed_confirmation, None, "Cancel button must disarm confirmation");
+                });
+
+                // 2. Re-arm via Enter -> Confirm via Enter executes on temp trash dir
+                std::fs::write(td_check.join("junk1.txt"), "bye").unwrap();
+                dispatch(cx, key_down("enter"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| assert_eq!(view.armed_confirmation, Some(0)));
+                dispatch(cx, key_down("enter"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.armed_confirmation, None);
+                    assert_eq!(view.status_feedback.as_deref(), Some("Trash emptied (1)"));
+                });
+                assert!(!td_check.join("junk1.txt").exists());
+
+                // 3. Re-arm via Enter -> Confirm button click executes
+                std::fs::write(td_check.join("junk2.txt"), "bye").unwrap();
+                dispatch(cx, key_down("enter"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| assert_eq!(view.armed_confirmation, Some(0)));
+                dispatch(cx, mouse_down(MouseButton::Left, 450.0, 312.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.armed_confirmation, None);
+                    assert_eq!(view.status_feedback.as_deref(), Some("Trash emptied (1)"));
+                });
+                assert!(!td_check.join("junk2.txt").exists());
+
+                // 4. Bug 2 regression: Re-arm via Enter -> clicking a different row clears armed_confirmation,
+                // whereas double-clicking the armed row MUST confirm & execute!
+                std::fs::write(td_check.join("junk3.txt"), "bye").unwrap();
+                dispatch(cx, key_down("enter"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| assert_eq!(view.armed_confirmation, Some(0)));
+                // Clicking a different row (row 1, if present) disarms confirmation.
+                let has_second_row = handle.update(cx, |view, _, _| view.results.len() > 1).unwrap();
+                if has_second_row {
+                    dispatch(cx, mouse_down(MouseButton::Left, 180.0, 166.0));
+                    draw(cx);
+                    let _ = handle.update(cx, |view, _, _| {
+                        assert_eq!(view.selected_index, 1);
+                        assert_eq!(view.armed_confirmation, None, "clicking another row must disarm confirmation");
+                    });
+                    dispatch(cx, mouse_down(MouseButton::Left, 180.0, 114.0));
+                    draw(cx);
+                    dispatch(cx, key_down("enter"));
+                    draw(cx);
+                    let _ = handle.update(cx, |view, _, _| assert_eq!(view.armed_confirmation, Some(0)));
+                }
+                // Simulate real OS double-click sequence: click_count=1 followed by click_count=2 on row 0
+                dispatch(cx, mouse_down_clicks(MouseButton::Left, 180.0, 114.0, 1));
+                dispatch(cx, mouse_down_clicks(MouseButton::Left, 180.0, 114.0, 2));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(
+                        view.armed_confirmation, None,
+                        "double-clicking an armed destructive row must confirm instead of re-arming"
+                    );
+                    assert_eq!(view.status_feedback.as_deref(), Some("Trash emptied (1)"));
+                });
+                assert!(!td_check.join("junk3.txt").exists());
+
+                passed_win.set(true);
+                cx.update(|app| app.quit());
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(passed.get(), "headless destructive confirmation test did not complete");
+    }
+
+    #[test]
+    fn headless_quicklook_markdown_pdf_shortcuts_scrollbar_and_feedback_banner() {
+        let tmp = std::env::temp_dir().join(format!(
+            "renku_spotlight_ql_ui_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let frecency_path = tmp.join("frecency.conf");
+
+        let md_path = tmp.join("guide.md");
+        let mut md_body = String::from("# Spotlight Inline Preview Guide\n\n");
+        for i in 1..=80 {
+            md_body.push_str(&format!("- Bullet item {i}: testing preview scrolling and markdown toggle.\n"));
+        }
+        std::fs::write(&md_path, &md_body).unwrap();
+
+        let pdf_path = tmp.join("manual.pdf");
+        std::fs::write(
+            &pdf_path,
+            b"%PDF-1.7\n1 0 obj << /Type /Pages /Count 3 >>\n2 0 obj << /Type /Page >>\n3 0 obj << /Type /Page >>\n4 0 obj << /Type /Page >>\n",
+        )
+        .unwrap();
+
+        let platform = RenkuPlatform::new_headless_software(2);
+        let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let passed_app = passed.clone();
+        let md_p = md_path.clone();
+        let pdf_p = pdf_path.clone();
+
+        Application::with_platform(platform).run(move |cx| {
+            let bounds = Bounds::centered(None, size(px(920.0), px(580.0)), cx);
+            let fp = frecency_path.clone();
+            let files = vec![md_p.clone(), pdf_p.clone()];
+            let open_task = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let engine = test_engine_with_files(files);
+                    let catalog = Catalog::for_locale("en");
+                    let ql_catalog = renku_quicklook::i18n::Catalog::for_locale("en");
+                    let settings = SpotlightSettings {
+                        excluded_dirs: Vec::new(),
+                        ..SpotlightSettings::default()
+                    };
+                    let theme = HaikuTheme::light();
+                    cx.new(|cx| {
+                        let mut view = SpotlightView::new(
+                            engine,
+                            catalog,
+                            ql_catalog,
+                            settings,
+                            theme,
+                            "guide".to_string(),
+                            false,
+                            false,
+                            window,
+                            cx,
+                        );
+                        view.frecency = FrecencyStore::default();
+                        view.frecency_path = Some(fp);
+                        view
+                    })
+                },
+            );
+
+            let passed_win = passed_app.clone();
+            cx.spawn(async move |cx| {
+                let handle = open_task.await.unwrap();
+                let any_win: gpui::AnyWindowHandle = handle.into();
+                let draw = |cx: &mut gpui::AsyncApp| {
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        let _ = window.draw(cx);
+                    });
+                };
+                let dispatch = |cx: &mut gpui::AsyncApp, ev: PlatformInput| {
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        window.dispatch_event(ev, cx);
+                    });
+                };
+
+                draw(cx);
+
+                // 1. Markdown file selected -> Quick Look preview loaded & scrollable
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.ql_target_path.as_deref(), Some(md_p.as_path()));
+                    assert!(
+                        view.ql_document
+                            .as_deref()
+                            .is_some_and(PreviewDocument::has_source_toggle),
+                        "Markdown preview must expose Source/Preview toggle"
+                    );
+                    assert!(!view.ql_show_source);
+                    assert!(
+                        view.preview_scrollbar.is_scrollable(),
+                        "80-line markdown preview must have an active preview scrollbar"
+                    );
+                });
+
+                // 2. Bug 1 regression: Ctrl+C on Quick Look previewable file MUST render status_feedback in Quick Look pane!
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.last_ql_feedback_rendered, None);
+                });
+                dispatch(cx, key_ctrl("c"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        view.status_feedback
+                            .as_deref()
+                            .is_some_and(|s| s.starts_with("Copied:") && s.contains("guide.md")),
+                        "Ctrl+C must set Copied feedback, got {:?}",
+                        view.status_feedback
+                    );
+                    assert_eq!(
+                        view.last_ql_feedback_rendered, view.status_feedback,
+                        "Quick Look preview pane must render status_feedback banner"
+                    );
+                });
+
+                // 3. Markdown Source/Preview toggle via button click AND keyboard shortcut (Alt+M)
+                dispatch(cx, mouse_down(MouseButton::Left, 875.0, 87.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(view.ql_show_source, "Source button click must toggle to source view");
+                });
+                dispatch(cx, key_alt("m"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(!view.ql_show_source, "Alt+M must toggle back to rendered preview");
+                });
+                dispatch(cx, key_alt("m"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(view.ql_show_source, "Alt+M must toggle to source view");
+                });
+
+                // 4. Preview scrollbar interaction (scroll down via arrow button)
+                dispatch(cx, mouse_down(MouseButton::Left, 898.0, 455.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        view.preview_scrollbar.offset > 0,
+                        "preview scrollbar down arrow must scroll preview content"
+                    );
+                });
+
+                // 5. Switch query to multi-page PDF -> test < / > buttons AND Alt+Right / Alt+Left shortcuts
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.input.clear();
+                    view.refresh_results(false, cx);
+                });
+                type_query(cx, any_win, "manual");
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.ql_target_path.as_deref(), Some(pdf_p.as_path()));
+                    assert_eq!(view.ql_pdf_page, 0);
+                });
+
+                // Click '>' button to advance to page 1
+                dispatch(cx, mouse_down(MouseButton::Left, 896.0, 87.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.ql_pdf_page, 1, "'>' button must advance PDF page to 1");
+                });
+
+                // Alt+Right advances to page 2
+                dispatch(cx, key_alt("right"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.ql_pdf_page, 2, "Alt+Right must advance PDF page to 2");
+                });
+
+                // Alt+Left goes back to page 1
+                dispatch(cx, key_alt("left"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.ql_pdf_page, 1, "Alt+Left must return PDF page to 1");
+                });
+
+                // Click '<' button to return to page 0
+                dispatch(cx, mouse_down(MouseButton::Left, 838.0, 87.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.ql_pdf_page, 0, "'<' button must return PDF page to 0");
+                });
+
+                // Unmodified Left/Right arrows must still move search-bar caret (not change PDF page)
+                let caret_before = handle
+                    .update(cx, |view, _, _| view.input.cursor_char_index())
+                    .unwrap();
+                dispatch(cx, key_down("left"));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.ql_pdf_page, 0);
+                    assert_eq!(
+                        view.input.cursor_char_index(),
+                        caret_before.saturating_sub(1)
+                    );
+                });
+
+                passed_win.set(true);
+                cx.update(|app| app.quit());
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(passed.get(), "headless Quick Look preview test did not complete");
     }
 }

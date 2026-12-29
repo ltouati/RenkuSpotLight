@@ -7,6 +7,7 @@
 use renku_kit::user_home_dir;
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::providers::{empty_trash_dir, query_local_ipv4};
+use std::path::Path;
 use std::process::Command;
 
 /// Outcome of executing a built-in Spotlight system command.
@@ -51,6 +52,16 @@ pub fn launch_url(url: &str) {
 }
 
 pub fn execute_system_command(cmd: &str, item_title: &str, catalog: &Catalog) -> CommandOutcome {
+    let trash = user_home_dir("/boot/home").join("Desktop/Trash");
+    execute_system_command_with_trash_dir(cmd, item_title, catalog, &trash)
+}
+
+pub fn execute_system_command_with_trash_dir(
+    cmd: &str,
+    item_title: &str,
+    catalog: &Catalog,
+    trash_dir: &Path,
+) -> CommandOutcome {
     match cmd {
         "toggle-theme" => CommandOutcome::ToggleTheme,
         "screenshot" => {
@@ -182,14 +193,11 @@ pub fn execute_system_command(cmd: &str, item_title: &str, catalog: &Catalog) ->
             let _ = Command::new("/boot/system/bin/screen_blanker").spawn();
             CommandOutcome::Quit
         }
-        "empty-trash" => {
-            let trash = user_home_dir("/boot/home").join("Desktop/Trash");
-            match empty_trash_dir(&trash) {
-                Ok(0) => CommandOutcome::Feedback(catalog.tr("Trash is already empty").to_string()),
-                Ok(n) => CommandOutcome::Feedback(format!("{} ({n})", catalog.tr("Trash emptied"))),
-                Err(err) => CommandOutcome::Feedback(err),
-            }
-        }
+        "empty-trash" => match empty_trash_dir(trash_dir) {
+            Ok(0) => CommandOutcome::Feedback(catalog.tr("Trash is already empty").to_string()),
+            Ok(n) => CommandOutcome::Feedback(format!("{} ({n})", catalog.tr("Trash emptied"))),
+            Err(err) => CommandOutcome::Feedback(err),
+        },
         "reboot" => {
             let _ = Command::new("/bin/shutdown").arg("-r").spawn();
             CommandOutcome::Quit

@@ -156,7 +156,6 @@ pub struct ApplicationProvider {
 }
 
 impl ApplicationProvider {
-    #[cfg(test)]
     pub fn from_entries(entries: Vec<(String, PathBuf)>) -> Self {
         Self { entries }
     }
@@ -867,8 +866,7 @@ impl SearchEngine {
         }
     }
 
-    #[cfg(test)]
-    pub fn for_test(
+    pub fn with_providers(
         apps: ApplicationProvider,
         bfs_files: BfsQueryProvider,
         bfs_meta: BfsMetadataProvider,
@@ -883,6 +881,16 @@ impl SearchEngine {
             bfs_meta,
             plugins,
         }
+    }
+
+    #[cfg(test)]
+    pub fn for_test(
+        apps: ApplicationProvider,
+        bfs_files: BfsQueryProvider,
+        bfs_meta: BfsMetadataProvider,
+        plugins: PluginProvider,
+    ) -> Self {
+        Self::with_providers(apps, bfs_files, bfs_meta, plugins)
     }
 
     /// Runs fast in-memory providers synchronously (< 0.5 ms) so typing never blocks.

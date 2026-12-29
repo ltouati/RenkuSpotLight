@@ -128,3 +128,7 @@ Preferences · Pair and manage Bluetooth devices	Spotlight		Preferencias · Empa
 Preferences · Manage global hotkeys and bindings	Spotlight		Preferencias · Gestionar atajos de teclado globales
 Power · Reboot system cleanly	Spotlight		Energía · Reiniciar el sistema limpiamente
 Power · Power off system cleanly	Spotlight		Energía · Apagar el sistema limpiamente
+Path not found	Spotlight		Ruta no encontrada
+Enter an absolute folder path to exclude.	Spotlight		Introduce una ruta absoluta de carpeta para excluir.
+Excluded folder path must be an absolute path starting with '/'.	Spotlight		La ruta de carpeta excluida debe ser una ruta absoluta que empiece por «/».
+That folder is already in the excluded list.	Spotlight		Esa carpeta ya está en la lista de exclusión.

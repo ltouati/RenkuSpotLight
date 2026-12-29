@@ -378,7 +378,7 @@ fn eval_web_search(input: &str) -> Option<SearchResult> {
     }
     let encoded = percent_encode(query);
     let (label, url, badge) = match prefix.to_ascii_lowercase().as_str() {
-        "web" | "g" | "ddg" => (
+        "web" | "g" | "ddg" | "?" => (
             format!("Search Web for \"{query}\""),
             format!("https://duckduckgo.com/?q={encoded}"),
             "Web",
@@ -495,6 +495,12 @@ mod tests {
         assert_eq!(
             web[0].action,
             ResultAction::OpenUrl("https://duckduckgo.com/?q=renku+os+%26+haiku".to_string())
+        );
+
+        let qmark = p.search("? haiku", 5);
+        assert_eq!(
+            qmark[0].action,
+            ResultAction::OpenUrl("https://duckduckgo.com/?q=haiku".to_string())
         );
 
         let gh = p.search("gh renku-gpui", 5);

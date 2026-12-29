@@ -121,3 +121,14 @@ Preferences · Pair and manage Bluetooth devices	Spotlight		設定 · Bluetooth 
 Preferences · Manage global hotkeys and bindings	Spotlight		設定 · グローバルショートカットを管理
 Power · Reboot system cleanly	Spotlight		電源 · システムを再起動
 Power · Power off system cleanly	Spotlight		電源 · システムをシャットダウン
+Add	Spotlight		追加
+Directories skipped during live search.	Spotlight		ライブ検索中にスキップされるディレクトリです。
+Excluded Directories	Spotlight		除外ディレクトリ
+Install Alt+Space Shortcut	Spotlight		Alt+Space ショートカットをインストール
+Remove	Spotlight		削除
+Reset Defaults	Spotlight		デフォルトに戻す
+Type a directory path to exclude (e.g. /boot/home/tmp)...	Spotlight		除外するディレクトリパスを入力 (例: /boot/home/tmp)...
+Path not found	Spotlight		パスが見つかりません
+Enter an absolute folder path to exclude.	Spotlight		除外するフォルダの絶対パスを入力してください。
+Excluded folder path must be an absolute path starting with '/'.	Spotlight		除外フォルダのパスは「/」で始まる絶対パスである必要があります。
+That folder is already in the excluded list.	Spotlight		そのフォルダはすでに除外リストに含まれています。

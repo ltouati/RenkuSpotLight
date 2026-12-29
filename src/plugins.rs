@@ -65,7 +65,6 @@ impl PluginProvider {
         }
     }
 
-    #[cfg(test)]
     pub fn from_dirs(plugin_dirs: Vec<PathBuf>) -> Self {
         Self { plugin_dirs }
     }

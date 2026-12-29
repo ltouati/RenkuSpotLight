@@ -33,6 +33,15 @@ pub const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
     "/boot/system/var",
 ];
 
+/// Reasons `SpotlightSettings::try_add_excluded_dir` may reject a user-entered path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExcludedDirError {
+    Empty,
+    NotAbsolute,
+    InvalidChars,
+    Duplicate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpotlightSettings {
     pub excluded_dirs: Vec<String>,
@@ -148,13 +157,30 @@ impl SpotlightSettings {
         })
     }
 
-    pub fn add_excluded_dir(&mut self, dir: &str) -> bool {
-        let norm = normalize_dir(dir);
-        if norm.is_empty() || self.excluded_dirs.contains(&norm) {
-            return false;
+    pub fn try_add_excluded_dir(&mut self, dir: &str) -> Result<(), ExcludedDirError> {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() {
+            return Err(ExcludedDirError::Empty);
+        }
+        if trimmed.contains(['\n', '\r', '\0']) {
+            return Err(ExcludedDirError::InvalidChars);
+        }
+        if !trimmed.starts_with('/') {
+            return Err(ExcludedDirError::NotAbsolute);
+        }
+        let norm = normalize_dir(trimmed);
+        if norm.is_empty() {
+            return Err(ExcludedDirError::Empty);
+        }
+        if self.excluded_dirs.contains(&norm) {
+            return Err(ExcludedDirError::Duplicate);
         }
         self.excluded_dirs.push(norm);
-        true
+        Ok(())
+    }
+
+    pub fn add_excluded_dir(&mut self, dir: &str) -> bool {
+        self.try_add_excluded_dir(dir).is_ok()
     }
 
     pub fn remove_excluded_dir(&mut self, idx: usize) {
@@ -170,13 +196,18 @@ impl SpotlightSettings {
 
 fn normalize_dir(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains(['\n', '\r', '\0']) {
+    if trimmed.is_empty() || !trimmed.starts_with('/') || trimmed.contains(['\n', '\r', '\0']) {
         return String::new();
     }
     if trimmed == "/" {
         return "/".to_string();
     }
-    trimmed.trim_end_matches('/').to_string()
+    let stripped = trimmed.trim_end_matches('/');
+    if stripped.is_empty() {
+        "/".to_string()
+    } else {
+        stripped.to_string()
+    }
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -284,5 +315,29 @@ mod tests {
         assert!(!s.add_excluded_dir("/boot/home/b\renable_files=false"));
         assert!(!s.add_excluded_dir("/boot/home/c\0evil"));
         assert!(s.add_excluded_dir("/boot/home/valid_dir"));
+    }
+
+    #[test]
+    fn rejects_relative_empty_and_duplicate_excluded_dirs() {
+        let mut s = SpotlightSettings::default();
+        assert_eq!(s.try_add_excluded_dir(""), Err(ExcludedDirError::Empty));
+        assert_eq!(s.try_add_excluded_dir("   "), Err(ExcludedDirError::Empty));
+        assert_eq!(
+            s.try_add_excluded_dir("relative/dir"),
+            Err(ExcludedDirError::NotAbsolute)
+        );
+        assert_eq!(
+            s.try_add_excluded_dir("./tmp"),
+            Err(ExcludedDirError::NotAbsolute)
+        );
+        assert_eq!(
+            s.try_add_excluded_dir("/boot/home/bad\nline"),
+            Err(ExcludedDirError::InvalidChars)
+        );
+        assert_eq!(s.try_add_excluded_dir("/boot/home/custom_exclude/"), Ok(()));
+        assert_eq!(
+            s.try_add_excluded_dir("/boot/home/custom_exclude"),
+            Err(ExcludedDirError::Duplicate)
+        );
     }
 }
