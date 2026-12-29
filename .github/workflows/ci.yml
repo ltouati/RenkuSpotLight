@@ -228,9 +228,17 @@ jobs:
             dist/renku_spotlight-${{ steps.version.outputs.version }}-1-x86_64.hpkg.sha256
           if-no-files-found: error
 
+  qemu-e2e:
+    name: QEMU E2E (RenkuOS renku-reverse-venus)
+    needs: package-renku-x86_64
+    uses: ltouati/renku-gpui/.github/workflows/qemu-e2e.yml@main
+    with:
+      hpkg_artifact: renku-spotlight-x86_64-hpkg
+      e2e_script: tests/e2e/run-e2e.sh
+
   publish-release:
     name: Tag & Publish GitHub Release
-    needs: package-renku-x86_64
+    needs: [package-renku-x86_64, qemu-e2e]
     concurrency:
       group: release-publish-renku-spotlight
       cancel-in-progress: false
