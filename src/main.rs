@@ -18,6 +18,7 @@ use renku_spotlight::instance::{ToggleOutcome, default_pid_path, toggle_or_acqui
 use renku_spotlight::providers::SearchEngine;
 use renku_spotlight::settings::SpotlightSettings;
 use renku_spotlight::shortcut;
+use renku_window::WindowFlags;
 use std::ffi::OsString;
 
 fn print_help() {
@@ -139,32 +140,40 @@ fn main() -> std::process::ExitCode {
     let theme = HaikuTheme::from_system();
     let engine = SearchEngine::default_renku();
 
+    let platform_for_window = platform.clone();
     Application::with_platform(platform).run(move |cx| {
         let bounds = Bounds::centered(None, size(px(920.0), px(580.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
-                ..Default::default()
-            },
-            move |window, cx| {
-                cx.new(|cx| {
-                    SpotlightView::new(
-                        engine,
-                        catalog,
-                        ql_catalog,
-                        settings,
-                        theme,
-                        initial_query,
-                        async_mode,
-                        dismiss_on_blur,
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .detach();
+        platform_for_window
+            .open_window_with_flags(
+                WindowFlags(
+                    WindowFlags::BORDERLESS.0
+                        | WindowFlags::FLOATING.0
+                        | WindowFlags::SHADOW.0,
+                ),
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    cx.new(|cx| {
+                        SpotlightView::new(
+                            engine,
+                            catalog,
+                            ql_catalog,
+                            settings,
+                            theme,
+                            initial_query,
+                            async_mode,
+                            dismiss_on_blur,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .detach();
     });
 
     println!("============================================================");
