@@ -143,8 +143,18 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Cache cross-compiled binaries
+        id: cross-bin-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target/x86_64-unknown-haiku/release/renku-spotlight
+            target/x86_64-unknown-haiku/release/renku-spotlight-prefs
+          key: cross-bins-v1-33d46bf5-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '**/Cargo.toml', '.cargo/**', 'build.rs', 'src/**', 'crates/**', 'cpp/**', 'data/**/*.catkeys', 'sdk/**') }}
+
       - name: Cache cross-build Rust toolchain
         id: rustup-cache
+        if: steps.cross-bin-cache.outputs.cache-hit != 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -153,7 +163,7 @@ jobs:
           key: rustup-cross-v2-x86_64-${{ hashFiles('rust-toolchain.toml') }}
 
       - name: Install pinned Rust nightly (verified rustup-init)
-        if: steps.rustup-cache.outputs.cache-hit != 'true'
+        if: steps.cross-bin-cache.outputs.cache-hit != 'true' && steps.rustup-cache.outputs.cache-hit != 'true'
         env:
           DEBIAN_FRONTEND: noninteractive
           RUSTUP_INIT_VERSION: "1.28.2"
@@ -176,16 +186,24 @@ jobs:
           "$HOME/.cargo/bin/rustup" component add rust-src
 
       - name: Add Cargo bin to PATH
+        if: steps.cross-bin-cache.outputs.cache-hit != 'true'
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - name: Cache Cargo registry and cross target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Cache Cargo registry and cross target (with build-std)
+        if: steps.cross-bin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          shared-key: renku-x86_64-cross
-          cache-targets: true
-          cache-bin: false
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+            target/x86_64-unknown-haiku/release
+          key: cross-target-v1-33d46bf5-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/**') }}
+          restore-keys: |
+            cross-target-v1-33d46bf5-${{ hashFiles('rust-toolchain.toml') }}-
 
       - name: Cross-compile RenkuSpotLight and Spotlight Preferences for RenkuOS x86_64
+        if: steps.cross-bin-cache.outputs.cache-hit != 'true'
         env:
           RENKU_CROSS_TOOLS: /tools/cross-tools-x86_64
           HAIKU_SYSROOT: /tools/cross-tools-x86_64/sysroot
