@@ -1,7 +1,5 @@
 1	Japanese	application/x-vnd.RenkuOS-Spotlight	0
-Search applications, files, BFS queries, or math...	Spotlight		Search apps, files, BFS, math...
 APPLICATIONS	Spotlight		アプリケーション
-FILES & BFS QUERIES	Spotlight		ファイル
 CALCULATOR	Spotlight		計算機
 ACTIONS	Spotlight		アクション
 Toggle Light / Dark Mode	Spotlight		ライト / ダークモード切替
@@ -105,7 +103,7 @@ Folder · Open /boot/home/Desktop/Trash in Tracker	Spotlight		フォルダ · �
 Files · Permanently delete items in Trash	Spotlight		ファイル · ゴミ箱の項目を完全に削除
 Appearance · Switch between Light and Dark Mode	Spotlight		外観 · ライトモードとダークモードを切替
 Network · Copy active IPv4 address to clipboard	Spotlight		ネットワーク · 有効な IPv4 アドレスをコピー
-Packages · Run pkgman full-sync in Terminal	Spotlight		パッケージ · Terminal でシステムを更新
+Packages · Check for and install system updates	Spotlight		パッケージ · システムアップデートを確認してインストール
 Packages · Browse and install RenkuOS software	Spotlight		パッケージ · RenkuOS のソフトウェアを探す
 System · Inspect CPU, memory, and disk usage	Spotlight		システム · CPU・メモリ・ディスク使用状況を確認
 System · Launch a new Terminal window	Spotlight		システム · 新しい Terminal ウィンドウを開く
@@ -132,3 +130,8 @@ Path not found	Spotlight		パスが見つかりません
 Enter an absolute folder path to exclude.	Spotlight		除外するフォルダの絶対パスを入力してください。
 Excluded folder path must be an absolute path starting with '/'.	Spotlight		除外フォルダのパスは「/」で始まる絶対パスである必要があります。
 That folder is already in the excluded list.	Spotlight		そのフォルダはすでに除外リストに含まれています。
+Enter	Spotlight		Enter
+Shift+Space	Spotlight		Shift+Space
+Alt+Enter	Spotlight		Alt+Enter
+Esc	Spotlight		Esc
+Error	Spotlight		エラー

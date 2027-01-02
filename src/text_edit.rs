@@ -30,6 +30,30 @@ pub fn apply_text_edit_key(
     platform: bool,
     clipboard_text: Option<&str>,
 ) -> TextEditOutcome {
+    let outcome = apply_text_edit_key_inner(
+        input,
+        key_low,
+        key_char,
+        ctrl,
+        alt,
+        platform,
+        clipboard_text,
+    );
+    if outcome != TextEditOutcome::Ignored {
+        input.reset_caret_blink();
+    }
+    outcome
+}
+
+fn apply_text_edit_key_inner(
+    input: &mut TextInputState,
+    key_low: &str,
+    key_char: Option<&str>,
+    ctrl: bool,
+    alt: bool,
+    platform: bool,
+    clipboard_text: Option<&str>,
+) -> TextEditOutcome {
     let cmd_mod = ctrl || alt || platform;
     if cmd_mod {
         match key_low {
@@ -176,5 +200,17 @@ mod tests {
             apply_text_edit_key(&mut inp, "c", None, true, false, false, None),
             TextEditOutcome::Ignored
         );
+
+        // Typing and navigation reset the caret blink phase to solid visible.
+        assert_eq!(
+            apply_text_edit_key(&mut inp, "a", Some("a"), false, false, false, None),
+            TextEditOutcome::TextChanged
+        );
+        assert!(inp.caret_visible());
+        assert_eq!(
+            apply_text_edit_key(&mut inp, "left", None, false, false, false, None),
+            TextEditOutcome::CursorMoved
+        );
+        assert!(inp.caret_visible());
     }
 }

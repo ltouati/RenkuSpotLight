@@ -340,7 +340,7 @@ const BUILTIN_ACTIONS: &[BuiltinAction] = &[
     },
     BuiltinAction {
         title: "Check System Updates",
-        subtitle: "Packages · Run pkgman full-sync in Terminal",
+        subtitle: "Packages · Check for and install system updates",
         keywords: "update upgrade pkgman sync packages system",
         command: "pkgman-sync",
     },
@@ -1382,5 +1382,35 @@ loop\tHardware type: Local Loopback
         assert!(victim.join("precious.txt").exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn builtin_actions_contain_zero_pkgman_or_bfs_user_facing_jargon() {
+        for action in BUILTIN_ACTIONS {
+            let title_low = action.title.to_ascii_lowercase();
+            let sub_low = action.subtitle.to_ascii_lowercase();
+            assert!(
+                !title_low.contains("pkgman")
+                    && !sub_low.contains("pkgman")
+                    && !sub_low.contains("full-sync"),
+                "built-in action `{}` exposes raw CLI jargon in subtitle `{}`",
+                action.title,
+                action.subtitle
+            );
+            assert!(
+                !title_low.contains("bfs") && !sub_low.contains("bfs"),
+                "built-in action `{}` exposes raw BFS jargon in subtitle `{}`",
+                action.title,
+                action.subtitle
+            );
+        }
+        let updates = BUILTIN_ACTIONS
+            .iter()
+            .find(|a| a.command == "pkgman-sync")
+            .expect("Check System Updates action present");
+        assert_eq!(
+            updates.subtitle,
+            "Packages · Check for and install system updates"
+        );
     }
 }

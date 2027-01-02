@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 //! Localization (i18n) catalog for RenkuOS Spotlight.
-//! Supports RenkuOS `.catkeys` files, `LC_ALL`/`LANG` locale detection, and
+//! Supports RenkuOS `.catkeys` files, `LC_ALL`/`LANG` and Haiku `HMF1`
+//! `Locale settings` detection via `renku_kit::detect_system_locale`, and
 //! built-in catalogs so zero user-facing strings are hardcoded.
 
-use renku_kit::{read_bounded_file_nofollow, safe_locale_code, user_home_dir};
+use renku_kit::{
+    detect_system_locale, read_bounded_file_nofollow, safe_locale_code, user_home_dir,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -22,13 +25,12 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Detect the active RenkuOS locale (`LC_ALL`, `LC_MESSAGES`, `LANG`) and load
-    /// an external `.catkeys` catalog if installed, falling back to built-in catalogs.
+    /// Detect the active RenkuOS locale (`LC_ALL`, `LC_MESSAGES`, `LANG`, or
+    /// Haiku's `HMF1` `Locale settings` file) via `renku_kit::detect_system_locale`
+    /// and load an external `.catkeys` catalog if installed, falling back to
+    /// built-in catalogs.
     pub fn from_environment() -> Self {
-        let locale = std::env::var("LC_ALL")
-            .or_else(|_| std::env::var("LC_MESSAGES"))
-            .or_else(|_| std::env::var("LANG"))
-            .unwrap_or_else(|_| "en_US.UTF-8".to_string());
+        let locale = detect_system_locale(None);
         Self::for_locale(&locale)
     }
 
@@ -182,6 +184,58 @@ mod tests {
             assert!(
                 missing.is_empty() && extra.is_empty(),
                 "{name} parity mismatch vs en.catkeys: missing={missing:?}, extra={extra:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn detect_system_locale_and_catalogs_localize_keycaps_prefs_and_have_zero_jargon() {
+        assert_eq!(detect_system_locale(Some("fr_FR.UTF-8")), "fr");
+        assert_eq!(detect_system_locale(Some("de-DE")), "de");
+        assert_eq!(detect_system_locale(Some("es_ES.UTF-8")), "es");
+        assert_eq!(detect_system_locale(Some("ja_JP.UTF-8")), "ja");
+        assert_eq!(detect_system_locale(Some("../../etc/passwd")), "en");
+
+        // Verify localized Prefs window title, keycaps, error prefix, and plain-language updates subtitle.
+        let fr = Catalog::for_locale(&detect_system_locale(Some("fr_FR.UTF-8")));
+        assert_eq!(fr.tr("Spotlight Preferences"), "Préférences Spotlight");
+        assert_eq!(fr.tr("Enter"), "Entrée");
+        assert_eq!(fr.tr("Shift+Space"), "Maj+Espace");
+        assert_eq!(fr.tr("Alt+Enter"), "Alt+Entrée");
+        assert_eq!(fr.tr("Esc"), "Échap");
+        assert_eq!(fr.tr("Error"), "Erreur");
+        assert_eq!(
+            fr.tr("Packages · Check for and install system updates"),
+            "Paquets · Rechercher et installer les mises à jour système"
+        );
+
+        let de = Catalog::for_locale(&detect_system_locale(Some("de_DE.UTF-8")));
+        assert_eq!(de.tr("Spotlight Preferences"), "Spotlight-Einstellungen");
+        assert_eq!(de.tr("Enter"), "Eingabe");
+        assert_eq!(de.tr("Alt+Enter"), "Alt+Eingabe");
+        assert_eq!(de.tr("Error"), "Fehler");
+
+        let ja = Catalog::for_locale(&detect_system_locale(Some("ja_JP.UTF-8")));
+        assert_eq!(ja.tr("Spotlight Preferences"), "Spotlight 設定");
+        assert_eq!(ja.tr("Error"), "エラー");
+
+        // Zero raw CLI jargon ("pkgman full-sync") or unused legacy "BFS queries" keys in any catalog.
+        const CATKEYS_EN: &str = include_str!("../data/catalogs/en.catkeys");
+        for (name, raw) in [
+            ("en.catkeys", CATKEYS_EN),
+            ("fr.catkeys", CATKEYS_FR),
+            ("de.catkeys", CATKEYS_DE),
+            ("es.catkeys", CATKEYS_ES),
+            ("ja.catkeys", CATKEYS_JA),
+        ] {
+            let low = raw.to_ascii_lowercase();
+            assert!(
+                !low.contains("pkgman full-sync"),
+                "{name} must not expose raw `pkgman full-sync` CLI jargon"
+            );
+            assert!(
+                !low.contains("bfs queries") && !low.contains("bfs-abfragen") && !low.contains("requetes bfs"),
+                "{name} must not retain unused legacy BFS queries keys"
             );
         }
     }

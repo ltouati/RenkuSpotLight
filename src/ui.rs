@@ -51,11 +51,12 @@ use renku_spotlight::providers::{
     ResultAction, ResultCategory, SearchEngine, SearchResult, requires_confirmation,
 };
 use renku_spotlight::quicklook::{
-    EscapeOutcome, QUICKLOOK_BINARY_PATH, SPOTLIGHT_PREFETCH_BYTES, compute_footer_hints,
-    feedback_banner_palette, format_compact_subtitle, inline_pdf_page_delta,
+    EscapeOutcome, QUICKLOOK_BINARY_PATH, SPOTLIGHT_PREFETCH_BYTES, SpotlightPaneMetrics,
+    compute_footer_hints, feedback_banner_palette, format_compact_subtitle, inline_pdf_page_delta,
     is_inline_source_toggle_shortcut, is_quicklook_popout_shortcut, is_quicklook_previewable,
     preview_debounce_for_trigger, primary_action_catalog_key, quicklook_popout_args,
     resolve_escape_action, result_count_catalog_key, should_request_spotlight_frame,
+    spotlight_pane_metrics,
 };
 use renku_spotlight::search_worker::AsyncSearchWorker;
 use renku_spotlight::settings::SpotlightSettings;
@@ -136,6 +137,8 @@ pub struct SpotlightView {
     status_feedback: Option<String>,
     #[cfg(test)]
     last_ql_feedback_rendered: Option<String>,
+    #[cfg(test)]
+    caret_blink_armed: bool,
     // Embedded Quick Look state
     ql_runner: InlinePreviewRunner,
     ql_target_path: Option<PathBuf>,
@@ -186,7 +189,9 @@ impl SpotlightView {
                 this.search_worker.cancel_current();
                 this.ql_runner.cancel_current();
                 cx.quit();
+                return;
             }
+            cx.notify();
         })
         .detach();
 
@@ -255,6 +260,9 @@ impl SpotlightView {
         let running_apps = list_running_app_paths();
         let input = TextInputState::new(initial_query);
         let focus_handle = cx.focus_handle();
+        if window.is_window_active() {
+            window.focus(&focus_handle, cx);
+        }
         let scrollbar = ScrollBarState::new();
 
         let mut view = Self {
@@ -291,6 +299,8 @@ impl SpotlightView {
             status_feedback: None,
             #[cfg(test)]
             last_ql_feedback_rendered: None,
+            #[cfg(test)]
+            caret_blink_armed: false,
             ql_runner,
             ql_target_path: None,
             ql_pdf_page: 0,
@@ -998,10 +1008,12 @@ impl SpotlightView {
             clip_text.as_deref(),
         ) {
             TextEditOutcome::TextChanged => {
+                self.input.reset_caret_blink();
                 self.refresh_results(true, cx);
                 cx.notify();
             }
             TextEditOutcome::CursorMoved => {
+                self.input.reset_caret_blink();
                 cx.notify();
             }
             TextEditOutcome::Ignored => {}
@@ -1102,6 +1114,7 @@ impl SpotlightView {
             }
             EscapeOutcome::ClearQuery => {
                 self.input.clear();
+                self.input.reset_caret_blink();
                 self.refresh_results(false, cx);
                 cx.notify();
             }
@@ -1137,9 +1150,18 @@ impl SpotlightView {
         }
     }
 
+    fn sync_caret_blink(&mut self, focused: bool, cx: &mut Context<Self>) {
+        self.input.ensure_caret_blink(focused, cx);
+        #[cfg(test)]
+        {
+            self.caret_blink_armed = focused && !self.input.has_selection();
+        }
+    }
+
     fn render_results_list(
         &mut self,
         list_height: f32,
+        pm: SpotlightPaneMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let m = self.theme.metrics();
@@ -1207,31 +1229,32 @@ impl SpotlightView {
                     tint_color(self.theme.list_text, 0.58)
                 };
                 let title = self.catalog.tr(&item.title).to_string();
+                let icon_px = pm.row_icon_px;
                 let icon_img = item
                     .path
                     .as_deref()
-                    .and_then(|p| self.icons.get_or_load(p, 24));
+                    .and_then(|p| self.icons.get_or_load(p, icon_px as u32));
 
                 let icon_el = if let Some(swatch) = item.preview_swatch {
                     div()
-                        .w(px(24.0))
-                        .h(px(24.0))
+                        .w(px(icon_px))
+                        .h(px(icon_px))
                         .rounded(px(3.0))
                         .bg(rgb(swatch))
                         .border_1()
                         .border_color(rgb(self.theme.control_border))
                 } else if let Some(handle) = icon_img {
                     div()
-                        .w(px(24.0))
-                        .h(px(24.0))
+                        .w(px(icon_px))
+                        .h(px(icon_px))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(img(handle).w(px(24.0)).h(px(24.0)))
+                        .child(img(handle).w(px(icon_px)).h(px(icon_px)))
                 } else {
                     div()
-                        .w(px(24.0))
-                        .h(px(24.0))
+                        .w(px(icon_px))
+                        .h(px(icon_px))
                         .pb(px(2.0))
                         .rounded(px(3.0))
                         .bg(rgb(self.badge_color(item.category)))
@@ -1250,16 +1273,20 @@ impl SpotlightView {
                 };
                 let is_running = item.badges.iter().any(|b| b == "Running");
                 let raw_sub = self.localized_subtitle(&item);
-                // Reserve width for icon (24), gaps/padding (~70), optional scrollbar (22),
-                // and optional "Running" pill (~84) so characters never clip mid-glyph.
-                let avail_sub_px = 390.0
-                    - 96.0
+                // Reserve width for icon, gaps/padding, optional scrollbar,
+                // and optional "Running" pill so characters never clip mid-glyph.
+                let avail_sub_px = pm.list_width
+                    - (96.0 * pm.font_scale)
                     - if self.scrollbar.is_scrollable() {
                         m.scrollbar_breadth
                     } else {
                         0.0
                     }
-                    - if is_running { 88.0 } else { 0.0 };
+                    - if is_running {
+                        88.0 * pm.font_scale
+                    } else {
+                        0.0
+                    };
                 let max_sub_chars = (avail_sub_px / (m.sub_font * 0.54)).floor().max(16.0) as usize;
                 let display_sub = format_compact_subtitle(&raw_sub, max_sub_chars);
 
@@ -1366,7 +1393,7 @@ impl SpotlightView {
         }
 
         let mut container = div()
-            .w(px(390.0))
+            .w(px(pm.list_width))
             .h_full()
             .flex()
             .flex_row()
@@ -1416,10 +1443,11 @@ impl SpotlightView {
         &mut self,
         pane_w: f32,
         pane_h: f32,
+        pm: SpotlightPaneMetrics,
         show_loading: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let pane_el = self.build_preview_pane_inner(pane_w, pane_h, show_loading, cx);
+        let pane_el = self.build_preview_pane_inner(pane_w, pane_h, pm, show_loading, cx);
         if self.animate_ui {
             let switch_gen = self.preview_tracker.generation();
             let tl = spotlight_preview_switch_timeline();
@@ -1448,6 +1476,7 @@ impl SpotlightView {
         &mut self,
         pane_w: f32,
         pane_h: f32,
+        pm: SpotlightPaneMetrics,
         show_loading: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -1504,6 +1533,7 @@ impl SpotlightView {
                 file_path,
                 pane_w,
                 pane_h,
+                pm,
                 show_loading,
                 cx,
             );
@@ -1512,12 +1542,14 @@ impl SpotlightView {
         self.render_standard_preview_pane(&selected, cx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_quicklook_preview_pane(
         &mut self,
         selected: &SearchResult,
         file_path: &Path,
         pane_w: f32,
         pane_h: f32,
+        pm: SpotlightPaneMetrics,
         show_loading: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -1527,7 +1559,7 @@ impl SpotlightView {
         let mat_bg = viewport_mat_bg(&self.theme);
         let muted_fg = muted_panel_text(&self.theme);
 
-        let header_icon = self.icons.get_or_load(file_path, 24);
+        let header_icon = self.icons.get_or_load(file_path, pm.row_icon_px as u32);
         let file_name = selected.title.clone();
         let subtitle = if show_loading {
             self.ql_loading
@@ -1584,7 +1616,7 @@ impl SpotlightView {
                     .gap(px(2.0))
                     .child(render_compact_tool_button(
                         &self.theme,
-                        24.0,
+                        pm.ql_tool_btn_size,
                         div().child("<"),
                         cx.listener(|this, _ev, _win, cx| {
                             this.step_inline_pdf_page(-1, cx);
@@ -1601,7 +1633,7 @@ impl SpotlightView {
                     )
                     .child(render_compact_tool_button(
                         &self.theme,
-                        24.0,
+                        pm.ql_tool_btn_size,
                         div().child(">"),
                         cx.listener(|this, _ev, _win, cx| {
                             this.step_inline_pdf_page(1, cx);
@@ -1611,16 +1643,15 @@ impl SpotlightView {
             );
         }
 
-        // Viewport dimensions inside the Preview-First pane:
-        // header (50px) + action bar (46px) + vertical padding/frames (~22px)
-        // + optional status feedback banner (~34px)
+        // Viewport dimensions inside the Preview-First pane scaled by `font_scale`:
+        // header + action bar + vertical padding/frames + optional status feedback banner.
         let feedback_h = if self.status_feedback.is_some() {
             (m.sub_font * 1.45 + 18.0).ceil()
         } else {
             0.0
         };
         let vp_w = (pane_w - 22.0).max(200.0);
-        let vp_h = (pane_h - 118.0 - feedback_h).max(140.0);
+        let vp_h = (pane_h - pm.ql_vp_deduction - feedback_h).max(140.0);
 
         let content_el: gpui::Div = if show_loading
             && let Some((lpath, started_at)) = self
@@ -1704,7 +1735,7 @@ impl SpotlightView {
 
         let actions_row = div()
             .w_full()
-            .h(px(46.0))
+            .h(px(pm.ql_action_bar_h))
             .flex_shrink_0()
             .px(px(10.0))
             .bg(rgb(self.theme.panel_bg))
@@ -1751,7 +1782,7 @@ impl SpotlightView {
             .child(
                 div()
                     .w_full()
-                    .h(px(50.0))
+                    .h(px(pm.ql_header_h))
                     .flex_shrink_0()
                     .px(px(10.0))
                     .py(px(4.0))
@@ -1771,7 +1802,7 @@ impl SpotlightView {
                             .gap(px(8.0))
                             .child(render_icon_slot(
                                 header_icon,
-                                24.0,
+                                pm.row_icon_px,
                                 self.theme.control_highlight,
                                 "F",
                             ))
@@ -2123,9 +2154,16 @@ impl Focusable for SpotlightView {
 
 impl Render for SpotlightView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus_handle.is_focused(window) {
+        renku_kit::flush_evicted_kit_images(window, cx);
+        for evicted in self.icons.take_evicted() {
+            let _ = window.drop_image(evicted);
+        }
+        let window_active = window.is_window_active();
+        if window_active && !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
         }
+        let focused = window_active && self.focus_handle.is_focused(window);
+        self.sync_caret_blink(focused, cx);
         self.advance_inline_animation();
         for old in self.ql_stale_images.drain(..) {
             let _ = window.drop_image(old);
@@ -2149,8 +2187,9 @@ impl Render for SpotlightView {
         let vp_size = window.viewport_size();
         let vp_w = f32::from(vp_size.width).max(640.0);
         let vp_h = f32::from(vp_size.height).max(360.0);
-        let list_h = (vp_h - 120.0).max(160.0);
-        let right_w = (vp_w - 394.0).max(240.0);
+        let pm = spotlight_pane_metrics(m.plain_font, vp_w);
+        let list_h = (vp_h - pm.list_chrome_h).max(160.0);
+        let right_w = (vp_w - (pm.list_width + 4.0)).max(240.0);
         let visible_rows =
             (((list_h - (m.sub_font + 22.0)) / m.list_row_height).floor() as usize).max(3);
         self.scrollbar.update_bounds(self.results.len(), visible_rows);
@@ -2166,6 +2205,11 @@ impl Render for SpotlightView {
         let divider_col = tint_color(panel_bg, B_DARKEN_2_TINT);
         let bevel_hi = tint_color(panel_bg, B_LIGHTEN_MAX_TINT);
         let input_fs = m.plain_font + 4.0;
+        let input_state = if focused {
+            ControlState::FOCUSED
+        } else {
+            ControlState::NORMAL
+        };
 
         let clear_btn = if !self.input.is_empty() {
             Some(renku_button(
@@ -2174,6 +2218,7 @@ impl Render for SpotlightView {
                 ButtonStyle::Compact,
                 cx.listener(|this, _ev, _win, cx| {
                     this.input.clear();
+                    this.input.reset_caret_blink();
                     this.refresh_results(false, cx);
                     cx.notify();
                 }),
@@ -2182,8 +2227,8 @@ impl Render for SpotlightView {
             None
         };
 
-        let left = self.render_results_list(list_h, cx);
-        let right = self.render_preview_pane(right_w, list_h, show_loading, cx);
+        let left = self.render_results_list(list_h, pm, cx);
+        let right = self.render_preview_pane(right_w, list_h, pm, show_loading, cx);
 
         let content_col = div()
             .size_full()
@@ -2219,7 +2264,7 @@ impl Render for SpotlightView {
                         &self.input,
                         self.catalog.tr("Search apps, files, or calculate..."),
                         input_fs,
-                        ControlState::FOCUSED,
+                        input_state,
                         clear_btn,
                     )),
             )
@@ -2233,11 +2278,10 @@ impl Render for SpotlightView {
                     .flex_row()
                     .overflow_hidden()
                     .child(
-                        div().w(px(390.0)).h_full().child(recessed_outer_frame(
-                            &self.theme,
-                            true,
-                            left,
-                        )),
+                        div()
+                            .w(px(pm.list_width))
+                            .h_full()
+                            .child(recessed_outer_frame(&self.theme, true, left)),
                     )
                     .child(renku_separator_vertical(&self.theme))
                     .child(right),
@@ -2276,7 +2320,7 @@ impl Render for SpotlightView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(renku_keycap(&self.theme, "Enter"))
+                                    .child(renku_keycap(&self.theme, self.catalog.tr("Enter")))
                                     .child(
                                         div()
                                             .pb(px(3.0))
@@ -2300,7 +2344,7 @@ impl Render for SpotlightView {
                                             this.popout_quicklook(idx, cx);
                                         }),
                                     )
-                                    .child(renku_keycap(&self.theme, "Shift+Space"))
+                                    .child(renku_keycap(&self.theme, self.catalog.tr("Shift+Space")))
                                     .child(
                                         div()
                                             .pb(px(3.0))
@@ -2327,7 +2371,7 @@ impl Render for SpotlightView {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(renku_keycap(&self.theme, "Alt+Enter"))
+                                    .child(renku_keycap(&self.theme, self.catalog.tr("Alt+Enter")))
                                     .child(
                                         div()
                                             .pb(px(3.0))
@@ -2353,7 +2397,7 @@ impl Render for SpotlightView {
                                         this.handle_escape(cx);
                                     }),
                                 )
-                                .child(renku_keycap(&self.theme, "Esc"))
+                                .child(renku_keycap(&self.theme, self.catalog.tr("Esc")))
                                 .child(
                                     div()
                                         .pb(px(3.0))
@@ -3131,5 +3175,134 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(passed.get(), "headless Quick Look preview test did not complete");
+    }
+
+    #[test]
+    fn headless_caret_blink_arms_resets_disarms_and_18pt_hidpi_renders_cleanly() {
+        let tmp = std::env::temp_dir().join(format!(
+            "renku_spotlight_caret_18pt_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let md_path = tmp.join("hidpi_notes.md");
+        std::fs::write(&md_path, "# 18pt HiDPI Preview\n\nRendered cleanly.\n").unwrap();
+
+        let platform = RenkuPlatform::new_headless_software(2);
+        let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let passed_app = passed.clone();
+        let md_p = md_path.clone();
+
+        Application::with_platform(platform).run(move |cx| {
+            let mut theme = HaikuTheme::light();
+            theme.plain_font_size = 18.0;
+            let (win_w, win_h) = renku_spotlight::quicklook::scaled_clamped_window_size(
+                920.0,
+                580.0,
+                theme.metrics().plain_font,
+                Some((2880.0, 1800.0)),
+                48.0,
+                64.0,
+            );
+            assert_eq!((win_w, win_h), (1380.0, 870.0));
+            let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
+            let files = vec![md_p.clone()];
+            let open_task = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let engine = test_engine_with_files(files);
+                    let catalog = Catalog::for_locale("fr_FR.UTF-8");
+                    let ql_catalog = renku_quicklook::i18n::Catalog::for_locale("fr_FR.UTF-8");
+                    let settings = SpotlightSettings {
+                        excluded_dirs: Vec::new(),
+                        ..SpotlightSettings::default()
+                    };
+                    cx.new(|cx| {
+                        let mut view = SpotlightView::new(
+                            engine,
+                            catalog,
+                            ql_catalog,
+                            settings,
+                            theme,
+                            String::new(),
+                            false,
+                            false,
+                            window,
+                            cx,
+                        );
+                        view.frecency = FrecencyStore::default();
+                        view.refresh_results(false, cx);
+                        view
+                    })
+                },
+            );
+
+            let passed_win = passed_app.clone();
+            cx.spawn(async move |cx| {
+                let handle = open_task.await.unwrap();
+                let any_win: gpui::AnyWindowHandle = handle.into();
+                let draw = |cx: &mut gpui::AsyncApp| {
+                    let _ = cx.update_window(any_win, |_, window, cx| {
+                        let _ = window.draw(cx);
+                    });
+                };
+
+                // 1. Focused render arms caret blink on 500ms Haiku cadence.
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        view.caret_blink_armed,
+                        "focused SpotlightView must arm caret blink timer"
+                    );
+                    assert!(view.input.caret_visible());
+                });
+
+                // 2. Typing resets caret blink and renders embedded QuickLook cleanly at 18pt.
+                type_query(cx, any_win, "hidpi_notes");
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(view.caret_blink_armed);
+                    assert!(view.input.caret_visible());
+                    assert_eq!(view.ql_target_path.as_deref(), Some(md_p.as_path()));
+                });
+
+                // 3. Selection disarms caret blink (0 Hz while selected), typing re-arms.
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.input.select_all();
+                    cx.notify();
+                });
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        !view.caret_blink_armed,
+                        "text selection must disarm caret blink to 0 Hz"
+                    );
+                });
+
+                // 4. Unfocused state disarms caret blink to 0 Hz.
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.input.clear_selection();
+                    view.sync_caret_blink(false, cx);
+                    assert!(
+                        !view.caret_blink_armed,
+                        "unfocused SpotlightView must disarm caret blink to 0 Hz"
+                    );
+                });
+
+                passed_win.set(true);
+                cx.update(|app| app.quit());
+            })
+            .detach();
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            passed.get(),
+            "headless caret blink + 18pt HiDPI test did not complete"
+        );
     }
 }

@@ -26,7 +26,7 @@ use renku_spotlight::desktop::pick_directory_dialog;
 use renku_spotlight::frecency::FrecencyStore;
 use renku_spotlight::i18n::Catalog;
 use renku_spotlight::plugins::PluginProvider;
-use renku_spotlight::quicklook::feedback_banner_palette;
+use renku_spotlight::quicklook::{feedback_banner_palette, scaled_clamped_window_size};
 use renku_spotlight::settings::{ExcludedDirError, SpotlightSettings};
 use renku_spotlight::shortcut;
 use renku_spotlight::text_edit::{TextEditOutcome, apply_text_edit_key};
@@ -100,6 +100,8 @@ struct SpotlightPrefsView {
     browsing_folder: bool,
     status_feedback: Option<StatusFeedback>,
     focus_handle: FocusHandle,
+    #[cfg(test)]
+    caret_blink_armed: bool,
 }
 
 impl SpotlightPrefsView {
@@ -139,6 +141,10 @@ impl SpotlightPrefsView {
             cx.notify();
         })
         .detach();
+        cx.observe_window_activation(window, |_this, _win, cx| {
+            cx.notify();
+        })
+        .detach();
         let settings = SpotlightSettings::load_from(&settings_path);
         let plugin_count = PluginProvider::default_renku().discover_plugins().len();
         let scrollbar = ScrollBarState::with_bounds(settings.excluded_dirs.len(), 6);
@@ -147,6 +153,10 @@ impl SpotlightPrefsView {
             catalog.tr("Privacy & Plugins").to_string(),
         ]);
         tabs.select(initial_tab);
+        let focus_handle = cx.focus_handle();
+        if window.is_window_active() {
+            window.focus(&focus_handle, cx);
+        }
         Self {
             catalog,
             theme,
@@ -161,7 +171,9 @@ impl SpotlightPrefsView {
             last_track_travel: 160.0,
             browsing_folder: false,
             status_feedback: None,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
+            #[cfg(test)]
+            caret_blink_armed: false,
         }
     }
 
@@ -222,13 +234,18 @@ impl SpotlightPrefsView {
         self.set_feedback(msg, is_error);
     }
 
+    fn format_error(&self, err: impl std::fmt::Display) -> String {
+        format!("{}: {}", self.catalog.tr("Error"), err)
+    }
+
     fn save(&mut self) {
         match self.settings.save_to(&self.settings_path) {
             Ok(()) => {
                 self.set_catalog_feedback("Settings saved.", false);
             }
             Err(e) => {
-                self.set_feedback(format!("Error: {}", e), true);
+                let msg = self.format_error(e);
+                self.set_feedback(msg, true);
             }
         }
     }
@@ -238,6 +255,7 @@ impl SpotlightPrefsView {
             Ok(()) => {
                 if clear_input_on_ok {
                     self.input.clear();
+                    self.input.reset_caret_blink();
                 }
                 self.save();
             }
@@ -318,6 +336,7 @@ impl SpotlightPrefsView {
             clip_text.as_deref(),
         ) != TextEditOutcome::Ignored
         {
+            self.input.reset_caret_blink();
             cx.notify();
         }
     }
@@ -466,7 +485,8 @@ impl SpotlightPrefsView {
                                         this.set_catalog_feedback("Recent history cleared.", false);
                                     }
                                     Err(err) => {
-                                        this.set_feedback(format!("Error: {err}"), true);
+                                        let msg = this.format_error(err);
+                                        this.set_feedback(msg, true);
                                     }
                                 }
                                 cx.notify();
@@ -497,7 +517,12 @@ impl SpotlightPrefsView {
             .child(behavior_box)
     }
 
-    fn render_privacy_tab(&mut self, list_box_h: f32, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_privacy_tab(
+        &mut self,
+        list_box_h: f32,
+        input_focused: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let m = self.theme.metrics();
         let border_col = tint_color(self.theme.panel_bg, B_DARKEN_2_TINT);
         let inner_h = (list_box_h - LIST_FRAME_BORDER_PX).max(60.0);
@@ -650,7 +675,11 @@ impl SpotlightPrefsView {
                                 &self.input,
                                 self.catalog.tr("Folder path (e.g. /boot/home/tmp)"),
                                 m.plain_font,
-                                ControlState::FOCUSED,
+                                if input_focused {
+                                    ControlState::FOCUSED
+                                } else {
+                                    ControlState::NORMAL
+                                },
                                 None,
                             )),
                     )
@@ -724,8 +753,16 @@ impl Focusable for SpotlightPrefsView {
 impl Render for SpotlightPrefsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         renku_kit::flush_evicted_kit_images(window, cx);
-        if !self.focus_handle.is_focused(window) {
+        let window_active = window.is_window_active();
+        if window_active && !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
+        }
+        let input_focused =
+            self.tabs.selected == 1 && window_active && self.focus_handle.is_focused(window);
+        self.input.ensure_caret_blink(input_focused, cx);
+        #[cfg(test)]
+        {
+            self.caret_blink_armed = input_focused && !self.input.has_selection();
         }
 
         let m = self.theme.metrics();
@@ -734,7 +771,7 @@ impl Render for SpotlightPrefsView {
         let tab_content = if self.tabs.selected == 0 {
             self.render_general_tab(cx)
         } else {
-            self.render_privacy_tab(list_box_h, cx)
+            self.render_privacy_tab(list_box_h, input_focused, cx)
         };
 
         let entity = cx.entity().clone();
@@ -799,16 +836,36 @@ impl Render for SpotlightPrefsView {
     }
 }
 
-fn main() -> std::process::ExitCode {
-    let args: Vec<OsString> = std::env::args_os().collect();
-    let mut headless_frames: Option<u32> = None;
-    let mut locale_override: Option<String> = None;
-    let mut initial_tab: usize = 0;
+fn help_text() -> &'static str {
+    concat!(
+        "RenkuOS Spotlight Preferences — Configure Spotlight search categories, privacy, and plugins\n\n",
+        "Usage: renku-spotlight-prefs [options]\n",
+        "  --tab <0|1>              Open directly on General (0) or Privacy & Plugins (1)\n",
+        "  --locale <locale>        Override locale (e.g. fr_FR.UTF-8, de_DE.UTF-8)\n",
+        "  --headless-frames <N>    Render N frames headlessly for GPU verification\n",
+        "  -h, --help               Show this help message"
+    )
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PrefsCliArgs {
+    show_help: bool,
+    headless_frames: Option<u32>,
+    locale_override: Option<String>,
+    initial_tab: usize,
+}
+
+fn parse_prefs_cli_args(args: &[OsString]) -> PrefsCliArgs {
+    let mut parsed = PrefsCliArgs::default();
     let mut i = 1;
     while i < args.len() {
         match args[i].to_str() {
+            Some("-h" | "--help") => {
+                parsed.show_help = true;
+                return parsed;
+            }
             Some("--headless-frames") if i + 1 < args.len() => {
-                headless_frames = Some(
+                parsed.headless_frames = Some(
                     args[i + 1]
                         .to_str()
                         .and_then(|s| s.parse::<u32>().ok())
@@ -818,12 +875,12 @@ fn main() -> std::process::ExitCode {
             }
             Some("--locale") if i + 1 < args.len() => {
                 if let Some(s) = args[i + 1].to_str() {
-                    locale_override = Some(s.to_string());
+                    parsed.locale_override = Some(s.to_string());
                 }
                 i += 2;
             }
             Some("--tab") if i + 1 < args.len() => {
-                initial_tab = args[i + 1]
+                parsed.initial_tab = args[i + 1]
                     .to_str()
                     .and_then(|s| s.parse::<usize>().ok())
                     .unwrap_or(0);
@@ -832,6 +889,19 @@ fn main() -> std::process::ExitCode {
             _ => i += 1,
         }
     }
+    parsed
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let cli = parse_prefs_cli_args(&args);
+    if cli.show_help {
+        println!("{}", help_text());
+        return std::process::ExitCode::SUCCESS;
+    }
+    let headless_frames = cli.headless_frames;
+    let locale_override = cli.locale_override;
+    let initial_tab = cli.initial_tab;
 
     let _headless_app = if headless_frames.is_some() {
         renku_window::App::init(PREFS_SIGNATURE).ok()
@@ -854,20 +924,30 @@ fn main() -> std::process::ExitCode {
         Some(loc) => Catalog::for_locale(&loc),
         None => Catalog::from_environment(),
     };
+    let window_title = catalog.tr("Spotlight Preferences").to_string();
     let animate_ui = headless_frames.is_none();
     let theme = HaikuTheme::from_system();
 
     Application::with_platform(platform).run(move |cx| {
-        let bounds = Bounds::centered(
-            None,
-            size(px(PREFS_WINDOW_WIDTH), px(PREFS_WINDOW_HEIGHT)),
-            cx,
+        let m = theme.metrics();
+        let display_size = cx.primary_display().map(|d| {
+            let b = d.bounds();
+            (f32::from(b.size.width), f32::from(b.size.height))
+        });
+        let (win_w, win_h) = scaled_clamped_window_size(
+            PREFS_WINDOW_WIDTH,
+            PREFS_WINDOW_HEIGHT,
+            m.plain_font,
+            display_size,
+            48.0,
+            72.0,
         );
+        let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Spotlight".into()),
+                    title: Some(window_title.into()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -1030,6 +1110,14 @@ mod tests {
 
                 draw(cx);
 
+                // Tab 0 (General) does not render the text input -> caret blink must stay disarmed (0 Hz).
+                let _ = handle.update(cx, |view, _, _| {
+                    assert!(
+                        !view.caret_blink_armed,
+                        "General tab must keep caret blink disarmed at 0 Hz"
+                    );
+                });
+
                 // 1. General tab: toggle category checkboxes and dismiss-on-blur via mouse clicks
                 // Left column: Applications & Settings (row 0), Files & Folders (row 1), Contacts (row 2)
                 dispatch(cx, mouse_down(MouseButton::Left, 70.0, 102.0));
@@ -1077,6 +1165,10 @@ mod tests {
                 draw(cx);
                 let _ = handle.update(cx, |view, _, _| {
                     assert_eq!(view.tabs.selected, 1, "should switch to Privacy & Plugins tab");
+                    assert!(
+                        view.caret_blink_armed,
+                        "Privacy & Plugins tab must arm caret blink timer"
+                    );
                     view.status_feedback = None;
                 });
                 draw(cx);
@@ -1171,6 +1263,17 @@ mod tests {
                 let saved = SpotlightSettings::load_from(&sp_check);
                 assert_eq!(saved, SpotlightSettings::default());
 
+                // 9. Switch back to General tab -> caret blink disarms back to 0 Hz
+                dispatch(cx, mouse_down(MouseButton::Left, 50.0, 24.0));
+                draw(cx);
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(view.tabs.selected, 0);
+                    assert!(
+                        !view.caret_blink_armed,
+                        "switching back to General tab must disarm caret blink to 0 Hz"
+                    );
+                });
+
                 passed_win.set(true);
                 cx.update(|app| app.quit());
             })
@@ -1179,5 +1282,30 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(passed.get(), "headless SpotlightPrefs interaction test did not complete");
+    }
+
+    #[test]
+    fn prefs_cli_parses_help_and_options_cleanly() {
+        let h1 = parse_prefs_cli_args(&[OsString::from("renku-spotlight-prefs"), OsString::from("-h")]);
+        assert!(h1.show_help);
+        let h2 = parse_prefs_cli_args(&[OsString::from("renku-spotlight-prefs"), OsString::from("--help")]);
+        assert!(h2.show_help);
+        assert!(help_text().contains("--tab"));
+        assert!(help_text().contains("--locale"));
+        assert!(help_text().contains("--help"));
+
+        let opts = parse_prefs_cli_args(&[
+            OsString::from("renku-spotlight-prefs"),
+            OsString::from("--tab"),
+            OsString::from("1"),
+            OsString::from("--locale"),
+            OsString::from("fr_FR.UTF-8"),
+            OsString::from("--headless-frames"),
+            OsString::from("5"),
+        ]);
+        assert!(!opts.show_help);
+        assert_eq!(opts.initial_tab, 1);
+        assert_eq!(opts.locale_override.as_deref(), Some("fr_FR.UTF-8"));
+        assert_eq!(opts.headless_frames, Some(5));
     }
 }

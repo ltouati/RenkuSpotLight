@@ -1,7 +1,5 @@
 1	English	application/x-vnd.RenkuOS-Spotlight	0
-Search applications, files, BFS queries, or math...	Spotlight		Search applications, files, BFS queries, or math...
 APPLICATIONS	Spotlight		APPLICATIONS
-FILES & BFS QUERIES	Spotlight		FILES & BFS QUERIES
 CALCULATOR	Spotlight		CALCULATOR
 ACTIONS	Spotlight		ACTIONS
 Toggle Light / Dark Mode	Spotlight		Toggle Light / Dark Mode
@@ -54,7 +52,7 @@ Folder · Open /boot/home/Desktop/Trash in Tracker	Spotlight		Folder · Open /bo
 Files · Permanently delete items in Trash	Spotlight		Files · Permanently delete items in Trash
 Appearance · Switch between Light and Dark Mode	Spotlight		Appearance · Switch between Light and Dark Mode
 Network · Copy active IPv4 address to clipboard	Spotlight		Network · Copy active IPv4 address to clipboard
-Packages · Run pkgman full-sync in Terminal	Spotlight		Packages · Run pkgman full-sync in Terminal
+Packages · Check for and install system updates	Spotlight		Packages · Check for and install system updates
 Packages · Browse and install RenkuOS software	Spotlight		Packages · Browse and install RenkuOS software
 System · Inspect CPU, memory, and disk usage	Spotlight		System · Inspect CPU, memory, and disk usage
 System · Launch a new Terminal window	Spotlight		System · Launch a new Terminal window
@@ -132,3 +130,8 @@ Path not found	Spotlight		Path not found
 Enter an absolute folder path to exclude.	Spotlight		Enter an absolute folder path to exclude.
 Excluded folder path must be an absolute path starting with '/'.	Spotlight		Excluded folder path must be an absolute path starting with '/'.
 That folder is already in the excluded list.	Spotlight		That folder is already in the excluded list.
+Enter	Spotlight		Enter
+Shift+Space	Spotlight		Shift+Space
+Alt+Enter	Spotlight		Alt+Enter
+Esc	Spotlight		Esc
+Error	Spotlight		Error

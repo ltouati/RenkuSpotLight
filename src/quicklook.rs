@@ -234,6 +234,103 @@ pub fn preview_debounce_for_trigger(from_typing: bool) -> Duration {
     }
 }
 
+/// Returns the Haiku font scale factor relative to the 12 pt default plain font,
+/// clamped to `>= 1.0` so UI chrome scales cleanly at 14 pt / 18 pt HiDPI without
+/// shrinking below baseline metrics.
+pub fn font_scale_for(plain_font: f32) -> f32 {
+    if plain_font.is_finite() {
+        (plain_font / 12.0).max(1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Computes font-scaled `(width, height)` for a window and clamps it cleanly
+/// within `display_size` minus `(margin_x, margin_y)` so 18 pt HiDPI windows
+/// never overflow smaller screens.
+pub fn scaled_clamped_window_size(
+    base_w: f32,
+    base_h: f32,
+    plain_font: f32,
+    display_size: Option<(f32, f32)>,
+    margin_x: f32,
+    margin_y: f32,
+) -> (f32, f32) {
+    let scale = font_scale_for(plain_font);
+    let mut w = (base_w * scale).round();
+    let mut h = (base_h * scale).round();
+    if let Some((dw, dh)) = display_size
+        && dw.is_finite()
+        && dh.is_finite()
+        && dw > 0.0
+        && dh > 0.0
+    {
+        let max_w = (dw - margin_x).max(320.0).min(dw);
+        let max_h = (dh - margin_y).max(240.0).min(dh);
+        w = w.min(max_w);
+        h = h.min(max_h);
+    }
+    (w, h)
+}
+
+/// Computes the launcher window's top-left origin on the primary display:
+/// horizontally centered and positioned ~21% from the top (classic Spotlight
+/// upper-center), clamped so the window never extends past the display edges.
+pub fn launcher_window_origin(
+    win_w: f32,
+    win_h: f32,
+    display_origin: (f32, f32),
+    display_size: (f32, f32),
+) -> (f32, f32) {
+    let (ox, oy) = display_origin;
+    let (dw, dh) = display_size;
+    let x = ox + ((dw - win_w) * 0.5).max(0.0);
+    let desired_y = oy + (dh * 0.21).round();
+    let max_y = oy + (dh - win_h - 24.0).max(0.0);
+    let y = desired_y.min(max_y).max(oy);
+    (x, y)
+}
+
+/// Font-scaled layout geometry for `SpotlightView`'s split results list and
+/// embedded Quick Look preview pane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpotlightPaneMetrics {
+    pub font_scale: f32,
+    pub list_width: f32,
+    pub list_chrome_h: f32,
+    pub ql_header_h: f32,
+    pub ql_action_bar_h: f32,
+    pub ql_vp_deduction: f32,
+    pub ql_tool_btn_size: f32,
+    pub row_icon_px: f32,
+}
+
+/// Computes font-scaled split-pane geometry for `SpotlightView` from `plain_font`
+/// and the current viewport width `vp_w`.
+pub fn spotlight_pane_metrics(plain_font: f32, vp_w: f32) -> SpotlightPaneMetrics {
+    let font_scale = font_scale_for(plain_font);
+    let safe_vp_w = if vp_w.is_finite() { vp_w.max(640.0) } else { 920.0 };
+    let list_width = (390.0 * font_scale)
+        .round()
+        .min((safe_vp_w * 0.46).max(300.0));
+    let list_chrome_h = (120.0 * font_scale).round();
+    let ql_header_h = (50.0 * font_scale).round();
+    let ql_action_bar_h = (46.0 * font_scale).round();
+    let ql_vp_deduction = (118.0 * font_scale).round();
+    let ql_tool_btn_size = (24.0 * font_scale).round();
+    let row_icon_px = (24.0 * font_scale).round();
+    SpotlightPaneMetrics {
+        font_scale,
+        list_width,
+        list_chrome_h,
+        ql_header_h,
+        ql_action_bar_h,
+        ql_vp_deduction,
+        ql_tool_btn_size,
+        row_icon_px,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,5 +579,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scaled_clamped_window_size_and_launcher_origin_handle_12pt_and_18pt_hidpi() {
+        assert_eq!(font_scale_for(12.0), 1.0);
+        assert_eq!(font_scale_for(18.0), 1.5);
+        assert_eq!(font_scale_for(f32::NAN), 1.0);
+
+        // 12pt on 1280x800 fits unclamped.
+        assert_eq!(
+            scaled_clamped_window_size(920.0, 580.0, 12.0, Some((1280.0, 800.0)), 48.0, 64.0),
+            (920.0, 580.0)
+        );
+        // 18pt on Retina 2880x1800 scales cleanly by 1.5x without clamping.
+        assert_eq!(
+            scaled_clamped_window_size(920.0, 580.0, 18.0, Some((2880.0, 1800.0)), 48.0, 64.0),
+            (1380.0, 870.0)
+        );
+        assert_eq!(
+            scaled_clamped_window_size(760.0, 590.0, 18.0, Some((2880.0, 1800.0)), 48.0, 72.0),
+            (1140.0, 885.0)
+        );
+        // 18pt on compact 1280x800 clamps inside display bounds minus margins.
+        let (lw, lh) =
+            scaled_clamped_window_size(920.0, 580.0, 18.0, Some((1280.0, 800.0)), 48.0, 64.0);
+        assert_eq!((lw, lh), (1232.0, 736.0));
+        assert!(lw <= 1280.0 - 48.0 && lh <= 800.0 - 64.0);
+
+        let (pw, ph) =
+            scaled_clamped_window_size(760.0, 590.0, 18.0, Some((1280.0, 800.0)), 48.0, 72.0);
+        assert_eq!((pw, ph), (1140.0, 728.0));
+        assert!(pw <= 1280.0 - 48.0 && ph <= 800.0 - 72.0);
+
+        // Launcher origin sits ~21% from top when space allows, and clamps on tight screens.
+        let (x, y) = launcher_window_origin(920.0, 580.0, (0.0, 0.0), (1920.0, 1080.0));
+        assert_eq!(x, 500.0);
+        assert_eq!(y, 227.0);
+        let (cx, cy) = launcher_window_origin(1232.0, 736.0, (0.0, 0.0), (1280.0, 800.0));
+        assert_eq!(cx, 24.0);
+        assert!(cy >= 0.0 && cy + 736.0 <= 800.0 - 24.0);
+    }
+
+    #[test]
+    fn spotlight_pane_metrics_scale_cleanly_without_clipping_at_18pt() {
+        let m12 = spotlight_pane_metrics(12.0, 920.0);
+        assert_eq!(m12.font_scale, 1.0);
+        assert_eq!(m12.list_width, 390.0);
+        assert_eq!(m12.list_chrome_h, 120.0);
+        assert_eq!(m12.ql_header_h, 50.0);
+        assert_eq!(m12.ql_action_bar_h, 46.0);
+        assert_eq!(m12.ql_vp_deduction, 118.0);
+        assert_eq!(m12.ql_tool_btn_size, 24.0);
+        assert_eq!(m12.row_icon_px, 24.0);
+
+        let mut theme18 = HaikuTheme::light();
+        theme18.plain_font_size = 18.0;
+        let cm18 = theme18.metrics();
+        let m18 = spotlight_pane_metrics(cm18.plain_font, 1380.0);
+        assert_eq!(m18.font_scale, 1.5);
+        assert_eq!(m18.list_width, 585.0);
+        assert_eq!(m18.list_chrome_h, 180.0);
+        assert_eq!(m18.ql_header_h, 75.0);
+        assert_eq!(m18.ql_action_bar_h, 69.0);
+        assert_eq!(m18.ql_vp_deduction, 177.0);
+        assert_eq!(m18.ql_tool_btn_size, 36.0);
+        assert_eq!(m18.row_icon_px, 36.0);
+
+        // Verify zero clipping against 18pt HaikuControlLook metrics:
+        let header_content_h = (cm18.plain_font + cm18.sub_font) * 1.35 + 10.0;
+        assert!(
+            m18.ql_header_h >= header_content_h,
+            "18pt QuickLook header ({}) must fit title+subtitle ({header_content_h})",
+            m18.ql_header_h
+        );
+        assert!(
+            m18.ql_action_bar_h >= cm18.button_height + 8.0,
+            "18pt QuickLook action bar ({}) must fit default button ({})",
+            m18.ql_action_bar_h,
+            cm18.button_height
+        );
+        assert!(
+            m18.ql_vp_deduction >= m18.ql_header_h + m18.ql_action_bar_h + 16.0,
+            "18pt viewport deduction must cover header + action bar + frame"
+        );
+        assert!(
+            m18.ql_tool_btn_size >= cm18.plain_font * 1.5,
+            "18pt PDF tool buttons must not clip '<' / '>'"
+        );
+
+        // On a clamped 1232px viewport at 18pt, list width still leaves >= 640px for preview pane.
+        let m18_clamped = spotlight_pane_metrics(18.0, 1232.0);
+        assert!(m18_clamped.list_width <= 570.0);
+        assert!(1232.0 - m18_clamped.list_width >= 640.0);
     }
 }

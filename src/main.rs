@@ -10,12 +10,13 @@ mod inline_preview;
 mod ui;
 
 use crate::ui::SpotlightView;
-use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, point, px, size};
 use gpui_renku::RenkuPlatform;
 use renku_kit::HaikuTheme;
 use renku_spotlight::i18n::{APP_SIGNATURE, Catalog};
 use renku_spotlight::instance::{ToggleOutcome, default_pid_path, toggle_or_acquire};
 use renku_spotlight::providers::SearchEngine;
+use renku_spotlight::quicklook::{launcher_window_origin, scaled_clamped_window_size};
 use renku_spotlight::settings::SpotlightSettings;
 use renku_spotlight::shortcut;
 use renku_window::WindowFlags;
@@ -126,14 +127,9 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    let catalog = match &locale_override {
-        Some(loc) => Catalog::for_locale(loc),
-        None => Catalog::from_environment(),
-    };
-    let ql_catalog = match &locale_override {
-        Some(loc) => renku_quicklook::i18n::Catalog::for_locale(loc),
-        None => renku_quicklook::i18n::Catalog::from_environment(),
-    };
+    let active_locale = renku_kit::detect_system_locale(locale_override.as_deref());
+    let catalog = Catalog::for_locale(&active_locale);
+    let ql_catalog = renku_quicklook::i18n::Catalog::for_locale(&active_locale);
     let async_mode = headless_frames.is_none();
     let settings = SpotlightSettings::load_default();
     let dismiss_on_blur = settings.dismiss_on_blur && !keep_open && async_mode;
@@ -142,7 +138,29 @@ fn main() -> std::process::ExitCode {
 
     let platform_for_window = platform.clone();
     Application::with_platform(platform).run(move |cx| {
-        let bounds = Bounds::centered(None, size(px(920.0), px(580.0)), cx);
+        let m = theme.metrics();
+        let display_bounds = cx.primary_display().map(|d| d.bounds());
+        let display_size = display_bounds
+            .map(|b| (f32::from(b.size.width), f32::from(b.size.height)));
+        let (win_w, win_h) = scaled_clamped_window_size(
+            920.0,
+            580.0,
+            m.plain_font,
+            display_size,
+            48.0,
+            64.0,
+        );
+        let bounds = if let Some(db) = display_bounds {
+            let (x, y) = launcher_window_origin(
+                win_w,
+                win_h,
+                (f32::from(db.origin.x), f32::from(db.origin.y)),
+                (f32::from(db.size.width), f32::from(db.size.height)),
+            );
+            Bounds::new(point(px(x), px(y)), size(px(win_w), px(win_h)))
+        } else {
+            Bounds::centered(None, size(px(win_w), px(win_h)), cx)
+        };
         platform_for_window
             .open_window_with_flags(
                 WindowFlags(

@@ -1,7 +1,5 @@
 1	Spanish	application/x-vnd.RenkuOS-Spotlight	0
-Search applications, files, BFS queries, or math...	Spotlight		Buscar aplicaciones, archivos, consultas BFS o calculos...
 APPLICATIONS	Spotlight		APLICACIONES
-FILES & BFS QUERIES	Spotlight		ARCHIVOS Y CONSULTAS BFS
 CALCULATOR	Spotlight		CALCULADORA
 ACTIONS	Spotlight		ACCIONES
 Toggle Light / Dark Mode	Spotlight		Cambiar modo claro / oscuro
@@ -112,7 +110,7 @@ Folder · Open /boot/home/Desktop/Trash in Tracker	Spotlight		Carpeta · Abrir p
 Files · Permanently delete items in Trash	Spotlight		Archivos · Eliminar permanentemente la papelera
 Appearance · Switch between Light and Dark Mode	Spotlight		Apariencia · Cambiar entre modo claro y oscuro
 Network · Copy active IPv4 address to clipboard	Spotlight		Red · Copiar la dirección IPv4 activa
-Packages · Run pkgman full-sync in Terminal	Spotlight		Paquetes · Actualizar el sistema en Terminal
+Packages · Check for and install system updates	Spotlight		Paquetes · Buscar e instalar actualizaciones del sistema
 Packages · Browse and install RenkuOS software	Spotlight		Paquetes · Explorar e instalar software de RenkuOS
 System · Inspect CPU, memory, and disk usage	Spotlight		Sistema · Ver uso de CPU, memoria y disco
 System · Launch a new Terminal window	Spotlight		Sistema · Abrir una nueva ventana de Terminal
@@ -132,3 +130,8 @@ Path not found	Spotlight		Ruta no encontrada
 Enter an absolute folder path to exclude.	Spotlight		Introduce una ruta absoluta de carpeta para excluir.
 Excluded folder path must be an absolute path starting with '/'.	Spotlight		La ruta de carpeta excluida debe ser una ruta absoluta que empiece por «/».
 That folder is already in the excluded list.	Spotlight		Esa carpeta ya está en la lista de exclusión.
+Enter	Spotlight		Intro
+Shift+Space	Spotlight		Mayús+Espacio
+Alt+Enter	Spotlight		Alt+Intro
+Esc	Spotlight		Esc
+Error	Spotlight		Error
