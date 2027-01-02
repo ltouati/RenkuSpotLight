@@ -1,179 +1,103 @@
 # RenkuSpotLight
 
-**Press `Alt+Space` anywhere in RenkuOS to launch apps, find files, preview documents, run calculations, and trigger system actions — instantly.**
+[![CI](https://github.com/ltouati/RenkuSpotLight/actions/workflows/ci.yml/badge.svg)](https://github.com/ltouati/RenkuSpotLight/actions/workflows/ci.yml)
 
-![RenkuSpotLight — Live PDF Search with Embedded Quick Look Preview](docs/screenshots/spotlight-preview-pdf.png)
+Press `Alt+Space` anywhere in RenkuOS to launch apps, find and preview files, calculate, convert, and run system actions.
+
+![RenkuSpotLight color swatch and developer converter](docs/screenshots/spotlight-devtools.png)
+
+| Live File Search & Embedded Preview | Inline Calculator |
+| :---: | :---: |
+| ![File search with structured filters and embedded QuickLook pane](docs/screenshots/spotlight-preview.png) | ![Inline calculator showing instant result and Copy button](docs/screenshots/spotlight-calc.png) |
+
+| Spotlight Preferences — General | Preferences — Privacy & Plugins (French) |
+| :---: | :---: |
+| ![Spotlight Preferences General tab](docs/screenshots/spotlight-prefs-general.png) | ![Spotlight Preferences Privacy and Plugins tab in French](docs/screenshots/spotlight-prefs-privacy-fr.png) |
+
+## What it does
+
+- **Apps, files & metadata in one search bar:** Launch or switch to running apps, search files across BFS volumes, and filter by type or location (`kind:pdf`, `ext:rs`, `in:Desktop`, contacts, mail, and media tags).
+- **Embedded Quick Look preview:** Inspect images, multi-page PDFs, Markdown, syntax-highlighted code, CSV tables, SVG, fonts, and media right beside your search results — or press `Shift+Space` to pop out [RenkuQuickLook](https://github.com/ltouati/RenkuQuickLook).
+- **Calculator, units & developer tools:** Evaluate math expressions (`(256 * 1024) + 12`), convert units (`16 GiB to MiB`), preview hex colors (`#336698`), convert bases (`0xff`), or generate `uuid` and `now` timestamps and copy with `Enter`.
+- **Safe system actions & plugins:** Run built-in actions (`dark mode`, `screenshot`, `empty trash` with 2-step confirmation) or extend search with Rust/shell plugins (Clock & Uptime, Process Terminator, and Recent Files ship pre-installed).
+- **Tabbed Preferences window:** Enable or disable categories, exclude folders with a native folder picker, manage plugins, and install the global shortcut from **Deskbar → Preferences → Spotlight**.
+- **Crisp carets, HiDPI & 5 locales:** Features native blinking carets in both launcher and Preferences inputs, scales cleanly up to 18 pt HiDPI fonts, rests at 0 Hz idle, and supports English, French, German, Spanish, and Japanese.
 
 ## Quick Start
 
-1. **Install the package** on RenkuOS:
+1. **Install** the latest `.hpkg` from [GitHub Releases](https://github.com/ltouati/RenkuSpotLight/releases):
    ```bash
-   cp renku_spotlight-0.1.0-1-x86_64.hpkg /boot/system/packages/
+   pkgman install -y renku_spotlight-<version>-1-x86_64.hpkg
    ```
-2. **Enable the global `Alt+Space` shortcut** (live, no reboot needed):
+2. **Enable the global `Alt+Space` shortcut** (takes effect immediately):
    ```bash
    renku-spotlight --install-shortcut
    ```
-3. **Press `Alt+Space`** to open Spotlight — press `Alt+Space` again (or `Esc`) to dismiss.
+3. **Press `Alt+Space`** anywhere to search — press `Enter` to open/copy, or `Esc` to clear and close.
 
-> Configure categories, excluded folders, and plugins anytime from **Deskbar → Preferences → Spotlight**.
-
----
-
-## What You Can Type
-
-| Goal | Example | What Happens |
-| :--- | :--- | :--- |
-| **Launch or switch apps** | `Terminal`, `Pe`, `MediaPlayer` | Opens the app, or focuses it immediately if already **Running** |
-| **Find & preview files** | `40_readme.md`, `report` | Searches live across BFS volumes with inline Quick Look preview |
-| **Filter by type or folder** | `kind:pdf in:Desktop`, `ext:rs` | Narrows to PDFs, images, code, audio, video, contacts, or mail |
-| **Find contacts, mail & media** | `kind:contact alice` | Searches People contacts, emails, and audio/media metadata |
-| **Calculate & convert units** | `(256 * 1024) + 12`, `16 GiB to MiB` | Computes inline; press `Enter` to copy the answer |
-| **Inspect colors & bases** | `#336698`, `0xff`, `uuid`, `now` | Shows a live color swatch, converts hex/bin/oct, timestamps & UUIDs |
-| **Run commands or search web** | `> uptime`, `web haiku os`, `gh renku` | Runs in Terminal or opens results in WebPositive |
-| **Trigger system actions** | `dark mode`, `screenshot`, `empty trash` | Runs 24 built-in actions (with 2-step confirmation for destructive ones) |
-
----
-
-## Keyboard Shortcuts
+### Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
 | `Alt+Space` | Toggle Spotlight open / closed |
-| `↑` / `↓` / `PageUp` / `PageDown` | Navigate results |
-| `Enter` | Open, switch to running app, copy value, or run action |
-| `Shift+Space` or `Alt+Y` | Pop out selected file in full [RenkuQuickLook](https://github.com/ltouati/RenkuQuickLook) |
+| `↑` / `↓` / `PageUp` / `PageDown` | Move through results |
+| `Enter` | Open file, switch to running app, copy value, or run action |
+| `Shift+Space` or `Alt+Y` | Pop out selected file in [RenkuQuickLook](https://github.com/ltouati/RenkuQuickLook) |
 | `Alt+Enter` | Reveal and select file in Tracker |
-| `Ctrl+C` / `Alt+C` | Copy selected result, path, or value |
+| `Alt+C` / `Ctrl+C` | Copy selected result, path, or value |
 | `Esc` | Cancel confirmation → Clear query → Close |
 
----
+<details>
+<summary><strong>Command-Line Options</strong></summary>
 
-## Screenshots
-
-| Embedded Markdown Preview | Dark Mode & Recent Launches |
-| :---: | :---: |
-| ![Embedded Markdown Preview](docs/screenshots/spotlight-preview-markdown.png) | ![Dark Mode & Recent Launches](docs/screenshots/spotlight-dark-recents.png) |
-
-| Color Swatch & Developer Tools | Spotlight Preferences — General |
-| :---: | :---: |
-| ![Color Swatch & Converter](docs/screenshots/spotlight-devtools.png) | ![Spotlight Preferences — General](docs/screenshots/spotlight-prefs-general.png) |
-
-![Spotlight Preferences — Privacy & Plugins (Dark Mode)](docs/screenshots/spotlight-prefs-privacy-dark.png)
-*Spotlight Preferences — Privacy & Plugins (Dark Mode) with native folder picker and flush scrollable exclusions list.*
-
----
-
-## Highlights
-
-- **Preview before you open:** Inline Quick Look previews for images, RAW/HEIC, animated GIF/WebP, SVG, fonts, CSV tables, multi-page PDFs (with `< 1/N >` paging), formatted Markdown, 150+ syntax-highlighted languages, contacts, and non-autoplaying media cards.
-- **Instant & lightweight:** Non-blocking background search, local frecency ranking for your recent launches, **0.0% idle CPU**, and automatic Light/Dark mode support across 5 languages (`en`, `fr`, `de`, `es`, `ja`).
-- **Safe by default:** Destructive commands (`Empty Trash`, `Restart`, `Shut Down`, `kill`) always require a second `Enter` to confirm, and noisy system/cache directories are excluded out of the box.
-
----
-
-## Developer
-
-Built in Rust with **GPUI (`gpui.rs`)** via [`ltouati/renku-gpui`](https://github.com/ltouati/renku-gpui) (`renku-kit` + Blade/Vulkan) and native C++ shims for BFS queries and Haiku desktop integration.
-
-### Architecture & Key Paths
-
-| Path | Responsibility |
-| :--- | :--- |
-| `src/providers.rs`, `src/bfs_query.rs`, `src/query_filter.rs` | Pluggable `SearchProvider` engine, structured filters, indexed BFS & metadata queries |
-| `src/search_worker.rs`, `src/frecency.rs`, `src/settings.rs` | Cancellable background search worker and atomic `0600` settings/frecency persistence |
-| `src/ui.rs`, `src/inline_preview.rs`, `src/commands.rs`, `src/text_edit.rs` | Borderless GPUI launcher view, embedded Quick Look LRU bridge, system actions, shared text editor |
-| `src/bin/renku-spotlight-prefs.rs` | Standalone tabbed Preferences app (`/boot/system/preferences/Spotlight`) |
-| `cpp/bfs_query_shim.cpp`, `cpp/haiku_desktop_bridge.cpp` | Stack-RAII `BQuery` + `BRoster` app switcher + Tracker reveal/select bridges |
-| `sdk/renku-spotlight-sdk/` & `sdk/examples/` | Zero-dependency Rust Plugin SDK and bundled shell add-ons |
-| `data/catalogs/*.catkeys` | Localization catalogs (`en`, `fr`, `de`, `es`, `ja`) |
-
-### Build, Test & Package
+The package installs `/boot/system/apps/Spotlight` (CLI symlink `/boot/system/bin/renku-spotlight`) and `/boot/system/preferences/Spotlight`.
 
 ```bash
-# 1. Host unit tests, SDK tests & Clippy
+renku-spotlight [options]
+```
+
+| Option | Description |
+| :--- | :--- |
+| `--install-shortcut` | Register the global `Alt+Space` shortcut in `shortcuts_settings` |
+| `--query <text>` | Pre-fill the search query on startup |
+| `--locale <locale>` | Override UI locale (e.g. `fr_FR.UTF-8`, `de_DE.UTF-8`) |
+| `--no-toggle` | Skip single-instance toggle (allow multiple windows) |
+| `--keep-open` | Keep window open when it loses focus |
+| `--headless-frames <N>` | Render `N` frames headlessly for GPU verification |
+| `-h`, `--help` | Show help message |
+
+`Spotlight` Preferences (`/boot/system/preferences/Spotlight`) also accepts `--tab <0|1>`, `--locale <locale>`, `--headless-frames <N>`, and `-h` / `--help`.
+
+</details>
+
+<details>
+<summary><strong>Building from Source</strong></summary>
+
+```bash
+# Host unit tests, SDK tests & Clippy
 cargo test --target x86_64-unknown-linux-gnu
 (cd sdk/renku-spotlight-sdk && cargo test --target x86_64-unknown-linux-gnu)
 cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
 cargo clippy --target x86_64-unknown-linux-gnu --no-default-features --bin renku-spotlight-prefs -- -D warnings
 
-# 2. Cross-compile both binaries for RenkuOS (x86_64-unknown-haiku)
-#    Requires RenkuOS x86_64 sysroot + nightly-2026-11-03 (rust-src)
+# Cross-compile both binaries for RenkuOS x86_64
 cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --bin renku-spotlight
 cargo build -Z build-std=std,panic_unwind --release --target x86_64-unknown-haiku --no-default-features --bin renku-spotlight-prefs
 
-# 3. Package into dist/renku_spotlight-0.1.0-1-x86_64.hpkg
+# Package dist/renku_spotlight-<version>-1-x86_64.hpkg
 ./scripts/build-hpkg.sh
 ```
 
-Runtime files on RenkuOS:
-- Settings: `/boot/home/config/settings/RenkuSpotLight/settings.conf`
-- Launch history: `/boot/home/config/settings/RenkuSpotLight/frecency.conf`
-- Single-instance PID lock (`0600`): `/boot/home/config/cache/RenkuSpotLight/spotlight.pid`
-
-<details>
-<summary><strong>Capability Plugin SDK (Rust & Shell Add-Ons)</strong></summary>
-
-Spotlight discovers executable plugins automatically from:
-- `/boot/home/config/non-packaged/add-ons/RenkuSpotLight/`
-- `/boot/home/config/add-ons/RenkuSpotLight/`
-- `/boot/system/add-ons/RenkuSpotLight/`
-
-Three plugins ship pre-installed: **Clock & Uptime**, **Process Terminator** (`kill <name>`), and **Recent Files & Bookmarks** (`recent` / `bookmarks`).
-
-**Rust SDK (`sdk/renku-spotlight-sdk`, zero dependencies):**
-```rust
-use renku_spotlight_sdk::{CapabilityItem, CapabilityPlugin, run_plugin};
-
-struct HelloPlugin;
-
-impl CapabilityPlugin for HelloPlugin {
-    fn search(&self, query: &str) -> Vec<CapabilityItem> {
-        if query.eq_ignore_ascii_case("hello") {
-            vec![CapabilityItem::copy("Hello RenkuOS!", "Copy greeting", "Hello RenkuOS!")]
-        } else if query.eq_ignore_ascii_case("sync") {
-            vec![CapabilityItem::execute("Sync Disks", "Run custom action", "sync-disks")]
-        } else {
-            Vec::new()
-        }
-    }
-
-    fn execute(&self, action_id: &str) -> Result<String, String> {
-        match action_id {
-            "sync-disks" => Ok("Synced!".to_string()),
-            other => Err(format!("unknown action: {other}")),
-        }
-    }
-}
-
-fn main() {
-    run_plugin(HelloPlugin);
-}
-```
-
-**Script plugins (Shell, Python, etc.):** Any executable accepting `--query <text>` (printing newline-delimited JSON with `title`, `subtitle`, and `open_path`, `copy_value`, or `execute_action`) and optional `--execute <action_id>` works directly. Each query is process-group isolated (`setpgid`) with a 400 ms search timeout, 3 s async execute timeout, and 64 KiB output cap. See [`sdk/examples/clock_uptime_plugin.sh`](sdk/examples/clock_uptime_plugin.sh).
-
 </details>
 
 <details>
-<summary><strong>Command-Line Options & Manual Shortcut Setup</strong></summary>
+<summary><strong>Architecture, Plugin SDK & Privacy/Security</strong></summary>
 
-```text
-Usage: renku-spotlight [options]
-  --install-shortcut       Register global Alt+Space shortcut
-  --query <text>           Pre-fill the search query on startup
-  --locale <locale>        Override locale (e.g. fr_FR.UTF-8, de_DE.UTF-8)
-  --no-toggle              Skip single-instance toggle (allow multiple windows)
-  --keep-open              Keep window open when it loses focus
-  --headless-frames <N>    Render N frames headlessly for GPU verification
-  -h, --help               Show this help message
-```
-
-To bind a custom key instead of `Alt+Space`, open **Deskbar → Preferences → Shortcuts**, add your shortcut, and set the action to `/boot/system/apps/RenkuSpotLight`.
+- **Non-blocking search & embedded Quick Look:** Built in Rust on GPUI (`renku-gpui` / `renku-kit`) with cancellable background search workers, stack-RAII `BQuery` + `BRoster` C++ shims (`cpp/bfs_query_shim.cpp`, `cpp/haiku_desktop_bridge.cpp`), and embedded `renku-quicklook` previews with evicted GPU image flushing.
+- **Local-only data & safety guards:** Settings (`settings.conf`), frecency rankings (`frecency.conf`), and the single-instance PID lock (`spotlight.pid`) are stored locally with atomic `0600` writes. Destructive actions (`Empty Trash`, `Restart`, `Shut Down`, `kill`) always require a second `Enter` confirmation, and noisy system/cache directories are excluded by default.
+- **Plugin SDK:** Executable plugins in `/boot/home/config/non-packaged/add-ons/RenkuSpotLight/`, `/boot/home/config/add-ons/RenkuSpotLight/`, or `/boot/system/add-ons/RenkuSpotLight/` run in isolated process groups (`setpgid`) with 400 ms search / 3 s execute timeouts and 64 KiB output caps. See `sdk/renku-spotlight-sdk/` and [`sdk/examples/clock_uptime_plugin.sh`](sdk/examples/clock_uptime_plugin.sh).
 
 </details>
-
----
 
 ## License
 
